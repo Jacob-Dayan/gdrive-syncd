@@ -227,7 +227,9 @@ impl<B: DriveBackend> SyncEngine<B> {
         // Step 3: Create untracked local directories remotely (shallowest-first).
         for local_dir in &local_scan.dirs {
             if !db_by_path.contains_key(local_dir)
-                && !resolved_remote.iter().any(|r| r.is_dir && r.rel_path == *local_dir)
+                && !resolved_remote
+                    .iter()
+                    .any(|r| r.is_dir && r.rel_path == *local_dir)
             {
                 self.ensure_remote_dir_path(local_dir, &root_id).await?;
             }
@@ -437,8 +439,7 @@ impl<B: DriveBackend> SyncEngine<B> {
             .filter(|r| r.is_dir && !handled_remote_ids.contains(&r.file_id))
             .cloned()
             .collect();
-        tracked_dirs_missing_remotely
-            .sort_by_key(|a| std::cmp::Reverse(a.local_rel_path.len()));
+        tracked_dirs_missing_remotely.sort_by_key(|a| std::cmp::Reverse(a.local_rel_path.len()));
         for dir_rec in tracked_dirs_missing_remotely {
             let abs = self.config.sync_dir.join(&dir_rec.local_rel_path);
             if abs.is_dir() {
@@ -472,9 +473,9 @@ impl<B: DriveBackend> SyncEngine<B> {
         remote_dirs_missing_locally.sort_by_key(|a| std::cmp::Reverse(a.depth));
         for dir_item in remote_dirs_missing_locally {
             let descendants = self.db.list_descendants(&dir_item.rel_path).await?;
-            let has_surviving_child = descendants.iter().any(|d| {
-                self.config.sync_dir.join(&d.local_rel_path).exists()
-            });
+            let has_surviving_child = descendants
+                .iter()
+                .any(|d| self.config.sync_dir.join(&d.local_rel_path).exists());
             if !has_surviving_child {
                 self.remove_remote_item(&dir_item.file.id).await?;
                 self.db.delete_by_id(&dir_item.file.id).await?;
@@ -568,7 +569,12 @@ impl<B: DriveBackend> SyncEngine<B> {
             }
         }
 
-        existing_dirs.sort_by(|a, b| a.matches('/').count().cmp(&b.matches('/').count()).then_with(|| a.cmp(b)));
+        existing_dirs.sort_by(|a, b| {
+            a.matches('/')
+                .count()
+                .cmp(&b.matches('/').count())
+                .then_with(|| a.cmp(b))
+        });
         existing_files.sort();
 
         // Detect directory renames/moves before creating/deleting folders.
@@ -584,7 +590,10 @@ impl<B: DriveBackend> SyncEngine<B> {
         let mut moved_old_file_ids: HashSet<String> = HashSet::new();
 
         for missing_dir in &missing_tracked_dirs {
-            let old_descendants = self.db.list_descendants(&missing_dir.local_rel_path).await?;
+            let old_descendants = self
+                .db
+                .list_descendants(&missing_dir.local_rel_path)
+                .await?;
             let old_prefix = format!("{}/", missing_dir.local_rel_path);
             let old_file_sigs: HashMap<String, String> = old_descendants
                 .iter()
@@ -701,9 +710,7 @@ impl<B: DriveBackend> SyncEngine<B> {
             if let Some((idx, (new_rel, _))) = untracked_existing_files
                 .iter()
                 .enumerate()
-                .find(|(_, (path, md5))| {
-                    md5 == expected_md5 && !moved_target_files.contains(path)
-                })
+                .find(|(_, (path, md5))| md5 == expected_md5 && !moved_target_files.contains(path))
             {
                 let new_rel = new_rel.clone();
                 let new_parent_id = match parent_rel_path(&new_rel) {
@@ -797,8 +804,7 @@ impl<B: DriveBackend> SyncEngine<B> {
             .map(|d| format!("{}/", d.local_rel_path))
             .collect();
 
-        missing_tracked_files
-            .sort_by_key(|a| std::cmp::Reverse(a.local_rel_path.len()));
+        missing_tracked_files.sort_by_key(|a| std::cmp::Reverse(a.local_rel_path.len()));
         for file_rec in missing_tracked_files {
             if deleted_dir_prefixes
                 .iter()
@@ -813,8 +819,7 @@ impl<B: DriveBackend> SyncEngine<B> {
             self.db.delete_by_id(&file_rec.file_id).await?;
         }
 
-        missing_tracked_dirs
-            .sort_by_key(|a| std::cmp::Reverse(a.local_rel_path.len()));
+        missing_tracked_dirs.sort_by_key(|a| std::cmp::Reverse(a.local_rel_path.len()));
         for dir_rec in missing_tracked_dirs {
             match self.remove_remote_item(&dir_rec.file_id).await {
                 Ok(()) | Err(SyncError::Drive(DriveError::NotFound(_))) => {}
@@ -853,7 +858,9 @@ impl<B: DriveBackend> SyncEngine<B> {
         }
 
         if raw_changes.is_empty() {
-            self.db.set_meta("start_page_token", &new_start_token).await?;
+            self.db
+                .set_meta("start_page_token", &new_start_token)
+                .await?;
             self.db
                 .set_meta("last_sync_at", &Utc::now().to_rfc3339())
                 .await?;
@@ -1185,7 +1192,8 @@ impl<B: DriveBackend> SyncEngine<B> {
                     .as_ref()
                     .is_some_and(|pid| removed_dir_ids.contains(pid));
                 if !parent_removed {
-                    self.push_new_file(&file_rec.local_rel_path, &root_id).await?;
+                    self.push_new_file(&file_rec.local_rel_path, &root_id)
+                        .await?;
                 }
             }
         }
@@ -1203,7 +1211,9 @@ impl<B: DriveBackend> SyncEngine<B> {
             self.db.delete_subtree(&dir_rec.local_rel_path).await?;
         }
 
-        self.db.set_meta("start_page_token", &new_start_token).await?;
+        self.db
+            .set_meta("start_page_token", &new_start_token)
+            .await?;
         self.db
             .set_meta("last_sync_at", &Utc::now().to_rfc3339())
             .await?;
@@ -1447,13 +1457,7 @@ impl<B: DriveBackend> SyncEngine<B> {
 
         let updated = self
             .backend
-            .update_file_content(
-                &rec.file_id,
-                &abs_path,
-                &mime_type,
-                local_mtime,
-                resumable,
-            )
+            .update_file_content(&rec.file_id, &abs_path, &mime_type, local_mtime, resumable)
             .await?;
 
         self.db
@@ -1463,9 +1467,7 @@ impl<B: DriveBackend> SyncEngine<B> {
                 parent_id: rec.parent_id.clone(),
                 mime_type: updated.mime_type,
                 is_dir: false,
-                md5_checksum: updated
-                    .md5_checksum
-                    .or_else(|| Some(local_md5.to_string())),
+                md5_checksum: updated.md5_checksum.or_else(|| Some(local_md5.to_string())),
                 local_mtime,
                 remote_mtime: updated.modified_time,
                 sync_status: SyncStatus::Synced,
@@ -1649,7 +1651,10 @@ impl<B: DriveBackend> SyncEngine<B> {
             && ex.parent_id.as_deref() == Some(parent_id)
             && file_name_of_rel(&ex.local_rel_path).starts_with(&format!(
                 "{} (id-",
-                base_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&base_name)
+                base_name
+                    .rsplit_once('.')
+                    .map(|(s, _)| s)
+                    .unwrap_or(&base_name)
             ))
         {
             return Ok(ex.local_rel_path.clone());

@@ -72,12 +72,7 @@ db_path = "~/custom_data/state.db"
 
     let status_out = run_clean_env(
         tmp.path(),
-        &[
-            "--config",
-            custom_cfg.to_str().unwrap(),
-            "status",
-            "--json",
-        ],
+        &["--config", custom_cfg.to_str().unwrap(), "status", "--json"],
     );
     assert!(
         status_out.status.success(),
@@ -95,7 +90,10 @@ fn missing_config_returns_clean_error_without_panic() {
     assert!(!status_out.status.success());
 
     let stderr = String::from_utf8_lossy(&status_out.stderr);
-    assert!(!stderr.contains("panicked at"), "unexpected panic: {stderr}");
+    assert!(
+        !stderr.contains("panicked at"),
+        "unexpected panic: {stderr}"
+    );
     assert!(
         stderr.contains("configuration error") || stderr.contains("config"),
         "expected helpful config error, got: {stderr}"

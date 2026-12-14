@@ -16,8 +16,8 @@ fn install_crypto_provider() {
 }
 
 fn init_tracing(log_level: &str, force_journald: bool) {
-    let env_filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new(log_level));
+    let env_filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(log_level));
 
     let use_journald = force_journald || std::env::var_os("JOURNAL_STREAM").is_some();
     if use_journald {

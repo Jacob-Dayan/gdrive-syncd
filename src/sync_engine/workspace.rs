@@ -52,10 +52,7 @@ pub fn export_spec(mime_type: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// Classifies a remote MIME type according to the configured [`WorkspaceDocsMode`].
-pub fn classify_remote_mime(
-    mime_type: &str,
-    mode: WorkspaceDocsMode,
-) -> WorkspaceClassification {
+pub fn classify_remote_mime(mime_type: &str, mode: WorkspaceDocsMode) -> WorkspaceClassification {
     if is_folder(mime_type) {
         return WorkspaceClassification::Folder;
     }
@@ -63,7 +60,9 @@ pub fn classify_remote_mime(
         return match mode {
             WorkspaceDocsMode::Skip => WorkspaceClassification::SkippedWorkspace,
             WorkspaceDocsMode::Export => match export_spec(mime_type) {
-                Some((export_mime, ext)) => WorkspaceClassification::Exportable { export_mime, ext },
+                Some((export_mime, ext)) => {
+                    WorkspaceClassification::Exportable { export_mime, ext }
+                }
                 None => WorkspaceClassification::SkippedWorkspace,
             },
         };
@@ -99,7 +98,10 @@ mod tests {
             }
         );
         assert_eq!(
-            classify_remote_mime("application/vnd.google-apps.form", WorkspaceDocsMode::Export),
+            classify_remote_mime(
+                "application/vnd.google-apps.form",
+                WorkspaceDocsMode::Export
+            ),
             WorkspaceClassification::SkippedWorkspace
         );
         assert_eq!(

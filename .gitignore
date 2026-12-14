@@ -2,5 +2,7 @@
 *.db
 *.db-wal
 *.db-shm
+*.log
+.env
 credentials.json
 token_cache.json

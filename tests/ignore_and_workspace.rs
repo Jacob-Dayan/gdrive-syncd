@@ -10,7 +10,13 @@ use gdrive_syncd::sync_engine::SyncEngine;
 
 async fn setup_mode_env(
     workspace_mode: WorkspaceDocsMode,
-) -> (TempDir, Config, StateStore, Arc<MockDriveBackend>, SyncEngine<MockDriveBackend>) {
+) -> (
+    TempDir,
+    Config,
+    StateStore,
+    Arc<MockDriveBackend>,
+    SyncEngine<MockDriveBackend>,
+) {
     let dir = TempDir::new().unwrap();
     let sync_dir = dir.path().join("sync");
     let db_path = dir.path().join("state.db");
@@ -173,7 +179,13 @@ async fn workspace_native_docs_skip_and_export_modes() {
         )
         .await;
     mock_skip
-        .seed_remote_file(Some("reg"), "plain.txt", MOCK_ROOT_ID, b"plain", 1_700_000_003)
+        .seed_remote_file(
+            Some("reg"),
+            "plain.txt",
+            MOCK_ROOT_ID,
+            b"plain",
+            1_700_000_003,
+        )
         .await;
 
     engine_skip.reconcile_all().await.unwrap();

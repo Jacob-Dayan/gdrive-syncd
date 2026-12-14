@@ -199,7 +199,10 @@ pub fn resolve_remote_tree(
                 if existing_name == base_expected
                     || existing_name.starts_with(&format!(
                         "{} (id-",
-                        base_expected.rsplit_once('.').map(|(s, _)| s).unwrap_or(&base_expected)
+                        base_expected
+                            .rsplit_once('.')
+                            .map(|(s, _)| s)
+                            .unwrap_or(&base_expected)
                     ))
                 {
                     existing_name.to_string()
@@ -279,7 +282,8 @@ mod tests {
             file("id_bbb", "notes.txt", "root", false),
             file("id_aaa", "notes.txt", "root", false),
         ];
-        let resolved = resolve_remote_tree(&files, "root", &HashMap::new(), WorkspaceDocsMode::Skip);
+        let resolved =
+            resolve_remote_tree(&files, "root", &HashMap::new(), WorkspaceDocsMode::Skip);
         assert_eq!(resolved.len(), 2);
         let a = resolved.iter().find(|r| r.file.id == "id_aaa").unwrap();
         let b = resolved.iter().find(|r| r.file.id == "id_bbb").unwrap();

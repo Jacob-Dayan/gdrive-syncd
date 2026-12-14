@@ -11,7 +11,13 @@ use gdrive_syncd::sync_engine::SyncEngine;
 async fn setup_test_env(
     trash_on_delete: bool,
     resumable_threshold: u64,
-) -> (TempDir, Config, StateStore, Arc<MockDriveBackend>, SyncEngine<MockDriveBackend>) {
+) -> (
+    TempDir,
+    Config,
+    StateStore,
+    Arc<MockDriveBackend>,
+    SyncEngine<MockDriveBackend>,
+) {
     let dir = TempDir::new().unwrap();
     let sync_dir = dir.path().join("sync");
     let db_path = dir.path().join("state.db");
@@ -41,8 +47,14 @@ async fn initial_reconcile_uploads_downloads_and_adopts_identical() {
 
     // 1. Remote-only file with explicit mtime
     let remote_ts = 1_700_000_555i64;
-    mock.seed_remote_file(Some("r-only"), "cloud.txt", MOCK_ROOT_ID, b"from cloud", remote_ts)
-        .await;
+    mock.seed_remote_file(
+        Some("r-only"),
+        "cloud.txt",
+        MOCK_ROOT_ID,
+        b"from cloud",
+        remote_ts,
+    )
+    .await;
 
     // 2. Identical file on both sides
     mock.seed_remote_file(
@@ -58,7 +70,9 @@ async fn initial_reconcile_uploads_downloads_and_adopts_identical() {
         .unwrap();
 
     // 3. Local-only file inside nested subfolder
-    tokio::fs::create_dir_all(cfg.sync_dir.join("sub")).await.unwrap();
+    tokio::fs::create_dir_all(cfg.sync_dir.join("sub"))
+        .await
+        .unwrap();
     tokio::fs::write(cfg.sync_dir.join("sub/local.txt"), b"from local")
         .await
         .unwrap();
@@ -69,10 +83,14 @@ async fn initial_reconcile_uploads_downloads_and_adopts_identical() {
     engine.reconcile_all().await.unwrap();
 
     // Remote-only downloaded with preserved mtime
-    let cloud_local = tokio::fs::read(cfg.sync_dir.join("cloud.txt")).await.unwrap();
+    let cloud_local = tokio::fs::read(cfg.sync_dir.join("cloud.txt"))
+        .await
+        .unwrap();
     assert_eq!(cloud_local, b"from cloud");
     assert_eq!(
-        get_file_mtime(cfg.sync_dir.join("cloud.txt")).await.unwrap(),
+        get_file_mtime(cfg.sync_dir.join("cloud.txt"))
+            .await
+            .unwrap(),
         remote_ts
     );
 
@@ -109,8 +127,12 @@ async fn local_create_modify_rename_move_trash_and_permanent_delete() {
     engine.reconcile_all().await.unwrap();
 
     // Create file & folder locally
-    tokio::fs::write(cfg.sync_dir.join("draft.txt"), b"v1").await.unwrap();
-    tokio::fs::create_dir_all(cfg.sync_dir.join("docs")).await.unwrap();
+    tokio::fs::write(cfg.sync_dir.join("draft.txt"), b"v1")
+        .await
+        .unwrap();
+    tokio::fs::create_dir_all(cfg.sync_dir.join("docs"))
+        .await
+        .unwrap();
     engine
         .handle_local_paths(vec![
             cfg.sync_dir.join("draft.txt"),
@@ -211,7 +233,9 @@ async fn local_create_modify_rename_move_trash_and_permanent_delete() {
 
     // Now verify permanent delete when trash_on_delete = false
     let (_dir2, cfg2, _db2, mock2, engine2) = setup_test_env(false, 1024 * 1024).await;
-    tokio::fs::write(cfg2.sync_dir.join("temp.txt"), b"bye").await.unwrap();
+    tokio::fs::write(cfg2.sync_dir.join("temp.txt"), b"bye")
+        .await
+        .unwrap();
     engine2.reconcile_all().await.unwrap();
     let remote_temp = mock2
         .find_by_name_and_parent("temp.txt", MOCK_ROOT_ID)
@@ -267,7 +291,10 @@ async fn resumable_upload_triggers_above_threshold() {
         .unwrap();
     assert!(mock.recorded_ops().await.iter().any(|op| matches!(
         op,
-        MockOp::UpdateContent { resumable: true, .. }
+        MockOp::UpdateContent {
+            resumable: true,
+            ..
+        }
     )));
 }
 
@@ -280,10 +307,22 @@ async fn cloud_to_local_create_modify_rename_folder_move_and_trash() {
         .seed_remote_folder(Some("d-a"), "folder_a", MOCK_ROOT_ID, 1_700_000_010)
         .await;
     let alpha = mock
-        .seed_remote_file(Some("f-alpha"), "alpha.txt", &dir_a.id, b"alpha v1", 1_700_000_010)
+        .seed_remote_file(
+            Some("f-alpha"),
+            "alpha.txt",
+            &dir_a.id,
+            b"alpha v1",
+            1_700_000_010,
+        )
         .await;
     let gone = mock
-        .seed_remote_file(Some("f-gone"), "gone.txt", MOCK_ROOT_ID, b"bye", 1_700_000_010)
+        .seed_remote_file(
+            Some("f-gone"),
+            "gone.txt",
+            MOCK_ROOT_ID,
+            b"bye",
+            1_700_000_010,
+        )
         .await;
 
     engine.reconcile_all().await.unwrap();
@@ -291,17 +330,28 @@ async fn cloud_to_local_create_modify_rename_folder_move_and_trash() {
     assert!(cfg.sync_dir.join("gone.txt").is_file());
 
     // Remote operations spanning multiple change pages
-    mock.seed_remote_file(Some("f-beta"), "beta.txt", MOCK_ROOT_ID, b"beta v1", 1_700_000_020)
-        .await;
+    mock.seed_remote_file(
+        Some("f-beta"),
+        "beta.txt",
+        MOCK_ROOT_ID,
+        b"beta v1",
+        1_700_000_020,
+    )
+    .await;
     mock.remote_modify_file(&alpha.id, b"alpha v2", 1_700_000_030)
         .await
         .unwrap();
     mock.remote_move_or_rename(&dir_a.id, Some("folder_b"), None, 1_700_000_040)
         .await
         .unwrap();
-    mock.remote_move_or_rename("f-beta", Some("beta_moved.txt"), Some(&dir_a.id), 1_700_000_050)
-        .await
-        .unwrap();
+    mock.remote_move_or_rename(
+        "f-beta",
+        Some("beta_moved.txt"),
+        Some(&dir_a.id),
+        1_700_000_050,
+    )
+    .await
+    .unwrap();
     mock.remote_trash(&gone.id).await.unwrap();
 
     engine.poll_remote_changes().await.unwrap();
@@ -322,7 +372,11 @@ async fn cloud_to_local_create_modify_rename_folder_move_and_trash() {
         b"beta v1"
     );
     assert_eq!(
-        db.get_by_id(&alpha.id).await.unwrap().unwrap().local_rel_path,
+        db.get_by_id(&alpha.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .local_rel_path,
         "folder_b/alpha.txt"
     );
 }
@@ -331,14 +385,28 @@ async fn cloud_to_local_create_modify_rename_folder_move_and_trash() {
 async fn duplicate_remote_filenames_disambiguated_deterministically() {
     let (_dir, cfg, _db, mock, engine) = setup_test_env(true, 1024 * 1024).await;
 
-    mock.seed_remote_file(Some("id_0001"), "notes.txt", MOCK_ROOT_ID, b"first", 1_700_000_001)
-        .await;
-    mock.seed_remote_file(Some("id_0002"), "notes.txt", MOCK_ROOT_ID, b"second", 1_700_000_002)
-        .await;
+    mock.seed_remote_file(
+        Some("id_0001"),
+        "notes.txt",
+        MOCK_ROOT_ID,
+        b"first",
+        1_700_000_001,
+    )
+    .await;
+    mock.seed_remote_file(
+        Some("id_0002"),
+        "notes.txt",
+        MOCK_ROOT_ID,
+        b"second",
+        1_700_000_002,
+    )
+    .await;
 
     engine.reconcile_all().await.unwrap();
 
-    let first = tokio::fs::read(cfg.sync_dir.join("notes.txt")).await.unwrap();
+    let first = tokio::fs::read(cfg.sync_dir.join("notes.txt"))
+        .await
+        .unwrap();
     let second = tokio::fs::read(cfg.sync_dir.join("notes (id-id_0002).txt"))
         .await
         .unwrap();

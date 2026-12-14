@@ -12,8 +12,7 @@ use google_drive3::hyper_util::client::legacy::Client;
 use google_drive3::hyper_util::client::legacy::connect::HttpConnector;
 use google_drive3::hyper_util::rt::TokioExecutor;
 use google_drive3::yup_oauth2::{
-    self, InstalledFlowAuthenticator, InstalledFlowReturnMethod,
-    authenticator::Authenticator,
+    self, InstalledFlowAuthenticator, InstalledFlowReturnMethod, authenticator::Authenticator,
     authenticator_delegate::InstalledFlowDelegate,
 };
 
@@ -133,13 +132,12 @@ pub async fn build_authenticator(
             ))
         })?;
 
-    let auth =
-        InstalledFlowAuthenticator::builder(secret, InstalledFlowReturnMethod::HTTPRedirect)
-            .flow_delegate(Box::new(ConsoleFlowDelegate))
-            .persist_tokens_to_disk(token_cache_path)
-            .build()
-            .await
-            .map_err(|e| SyncError::Auth(format!("failed to initialize OAuth2 authenticator: {e}")))?;
+    let auth = InstalledFlowAuthenticator::builder(secret, InstalledFlowReturnMethod::HTTPRedirect)
+        .flow_delegate(Box::new(ConsoleFlowDelegate))
+        .persist_tokens_to_disk(token_cache_path)
+        .build()
+        .await
+        .map_err(|e| SyncError::Auth(format!("failed to initialize OAuth2 authenticator: {e}")))?;
 
     Ok(auth)
 }

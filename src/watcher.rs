@@ -90,8 +90,9 @@ impl InFlightGuard {
         };
 
         if should_remove {
-            self.entries
-                .remove_if(rel_path, |_, e| e.active_leases == 0 && Instant::now() >= e.expires_at);
+            self.entries.remove_if(rel_path, |_, e| {
+                e.active_leases == 0 && Instant::now() >= e.expires_at
+            });
         }
         false
     }
@@ -225,8 +226,7 @@ mod tests {
     async fn watcher_delivers_debounced_events() {
         let dir = TempDir::new().unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let _watcher =
-            FilesystemWatcher::start(dir.path(), Duration::from_millis(60), tx).unwrap();
+        let _watcher = FilesystemWatcher::start(dir.path(), Duration::from_millis(60), tx).unwrap();
 
         tokio::time::sleep(Duration::from_millis(40)).await;
         let file = dir.path().join("hello.txt");

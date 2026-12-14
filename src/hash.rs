@@ -67,7 +67,10 @@ pub async fn set_file_mtime(path: PathBuf, unix_secs: i64) -> Result<(), SyncErr
             UNIX_EPOCH - Duration::from_secs(unix_secs.unsigned_abs())
         };
         let times = FileTimes::new().set_modified(modified);
-        OpenOptions::new().write(true).open(&path)?.set_times(times)?;
+        OpenOptions::new()
+            .write(true)
+            .open(&path)?
+            .set_times(times)?;
         Ok(())
     })
     .await

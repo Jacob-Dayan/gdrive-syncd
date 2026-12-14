@@ -470,7 +470,9 @@ mod tests {
     #[tokio::test]
     async fn wal_mode_is_enabled() {
         let dir = TempDir::new().unwrap();
-        let store = StateStore::open(&dir.path().join("state.db")).await.unwrap();
+        let store = StateStore::open(&dir.path().join("state.db"))
+            .await
+            .unwrap();
         let mode = store.journal_mode().await.unwrap();
         assert_eq!(mode.to_lowercase(), "wal");
     }
@@ -478,7 +480,9 @@ mod tests {
     #[tokio::test]
     async fn crud_and_metadata_roundtrip() {
         let dir = TempDir::new().unwrap();
-        let store = StateStore::open(&dir.path().join("state.db")).await.unwrap();
+        let store = StateStore::open(&dir.path().join("state.db"))
+            .await
+            .unwrap();
 
         let rec = sample_file("f1", "notes.txt", "root", false);
         store.upsert_file(rec.clone()).await.unwrap();
@@ -497,7 +501,9 @@ mod tests {
     #[tokio::test]
     async fn atomic_rename_and_delete_subtree() {
         let dir = TempDir::new().unwrap();
-        let store = StateStore::open(&dir.path().join("state.db")).await.unwrap();
+        let store = StateStore::open(&dir.path().join("state.db"))
+            .await
+            .unwrap();
 
         store
             .upsert_file(sample_file("d1", "projects", "root", true))
@@ -551,7 +557,9 @@ mod tests {
     #[tokio::test]
     async fn summary_counts_statuses_and_metadata() {
         let dir = TempDir::new().unwrap();
-        let store = StateStore::open(&dir.path().join("state.db")).await.unwrap();
+        let store = StateStore::open(&dir.path().join("state.db"))
+            .await
+            .unwrap();
 
         store
             .upsert_file(sample_file("d1", "dir", "root", true))

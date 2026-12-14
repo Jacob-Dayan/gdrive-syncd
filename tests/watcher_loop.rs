@@ -13,7 +13,13 @@ async fn setup_daemon_env(
     debounce_ms: u64,
     cooldown_ms: u64,
     poll_secs: u64,
-) -> (TempDir, Config, StateStore, Arc<MockDriveBackend>, Arc<SyncEngine<MockDriveBackend>>) {
+) -> (
+    TempDir,
+    Config,
+    StateStore,
+    Arc<MockDriveBackend>,
+    Arc<SyncEngine<MockDriveBackend>>,
+) {
     let dir = TempDir::new().unwrap();
     let sync_dir = dir.path().join("sync");
     let db_path = dir.path().join("state.db");
@@ -65,7 +71,9 @@ async fn debouncer_coalesces_rapid_write_burst_into_single_upload() {
     // Wait until the coalesced upload lands in MockDriveBackend.
     let remote_file = tokio::time::timeout(Duration::from_secs(4), async {
         loop {
-            if let Some(f) = mock.find_by_name_and_parent("burst.txt", MOCK_ROOT_ID).await
+            if let Some(f) = mock
+                .find_by_name_and_parent("burst.txt", MOCK_ROOT_ID)
+                .await
                 && mock.read_remote_bytes(&f.id).await.as_deref() == Some(b"write-19".as_slice())
             {
                 return f;
@@ -132,7 +140,10 @@ async fn cloud_to_local_pull_triggers_zero_echo_uploads_with_real_watcher() {
     })
     .await
     .unwrap();
-    assert_eq!(tokio::fs::read(&local_path).await.unwrap(), b"hello from cloud");
+    assert_eq!(
+        tokio::fs::read(&local_path).await.unwrap(),
+        b"hello from cloud"
+    );
 
     // Sleep well beyond debounce_ms + in_flight_cooldown_ms to catch any delayed echo upload.
     tokio::time::sleep(Duration::from_millis(650)).await;

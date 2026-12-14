@@ -267,7 +267,10 @@ fn print_human_status(config_path: &Path, summary: &SyncSummary) {
     println!("gdrive-syncd status ({})", config_path.display());
     println!(
         "  root_folder_id:   {}",
-        summary.root_folder_id.as_deref().unwrap_or("<not resolved>")
+        summary
+            .root_folder_id
+            .as_deref()
+            .unwrap_or("<not resolved>")
     );
     println!(
         "  start_page_token: {}",

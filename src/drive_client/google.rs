@@ -227,9 +227,7 @@ impl DriveBackend for GoogleDriveBackend {
             ..Default::default()
         };
 
-        let parsed_mime: mime::Mime = mime_type
-            .parse()
-            .unwrap_or(mime::APPLICATION_OCTET_STREAM);
+        let parsed_mime: mime::Mime = mime_type.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
 
         let path = local_path.to_path_buf();
         let file = tokio::task::spawn_blocking(move || std::fs::File::open(&path))
@@ -268,9 +266,7 @@ impl DriveBackend for GoogleDriveBackend {
             ..Default::default()
         };
 
-        let parsed_mime: mime::Mime = mime_type
-            .parse()
-            .unwrap_or(mime::APPLICATION_OCTET_STREAM);
+        let parsed_mime: mime::Mime = mime_type.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
 
         let path = local_path.to_path_buf();
         let file = tokio::task::spawn_blocking(move || std::fs::File::open(&path))
@@ -397,12 +393,13 @@ async fn stream_response_to_file(
     let mut hasher = Md5::new();
 
     while let Some(frame_res) = body.frame().await {
-        let frame = frame_res.map_err(|e| DriveError::Network(format!("stream read error: {e}")))?;
+        let frame =
+            frame_res.map_err(|e| DriveError::Network(format!("stream read error: {e}")))?;
         if let Some(chunk) = frame.data_ref() {
             hasher.update(chunk);
-            out.write_all(chunk)
-                .await
-                .map_err(|e| DriveError::Io(format!("failed to write {}: {e}", dest_path.display())))?;
+            out.write_all(chunk).await.map_err(|e| {
+                DriveError::Io(format!("failed to write {}: {e}", dest_path.display()))
+            })?;
         }
     }
 

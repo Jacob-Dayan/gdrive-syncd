@@ -31,8 +31,14 @@ async fn retrying_backend_recovers_from_429_and_5xx_during_sync() {
 
     let db = StateStore::open(&db_path).await.unwrap();
     let mock = Arc::new(MockDriveBackend::new());
-    mock.seed_remote_file(Some("r1"), "data.txt", MOCK_ROOT_ID, b"hello", 1_700_000_000)
-        .await;
+    mock.seed_remote_file(
+        Some("r1"),
+        "data.txt",
+        MOCK_ROOT_ID,
+        b"hello",
+        1_700_000_000,
+    )
+    .await;
 
     // Inject transient 429 + 503 + network errors before sync starts.
     mock.push_error(DriveError::RateLimited {
@@ -135,8 +141,14 @@ async fn full_resync_after_clearing_page_token_reconciles_safely() {
 
     // Simulate `resync --full`: clear start_page_token while new remote file arrives.
     db.delete_meta("start_page_token").await.unwrap();
-    mock.seed_remote_file(Some("new-r"), "remote_new.txt", MOCK_ROOT_ID, b"new", 1_700_000_500)
-        .await;
+    mock.seed_remote_file(
+        Some("new-r"),
+        "remote_new.txt",
+        MOCK_ROOT_ID,
+        b"new",
+        1_700_000_500,
+    )
+    .await;
 
     engine.reconcile_all().await.unwrap();
 
@@ -173,10 +185,15 @@ impl DriveBackend for MockDriveHandle {
     ) -> Result<gdrive_syncd::drive_client::ChangePage, DriveError> {
         self.0.list_changes(page_token).await
     }
-    async fn list_all_files(&self) -> Result<Vec<gdrive_syncd::drive_client::RemoteFile>, DriveError> {
+    async fn list_all_files(
+        &self,
+    ) -> Result<Vec<gdrive_syncd::drive_client::RemoteFile>, DriveError> {
         self.0.list_all_files().await
     }
-    async fn get_file(&self, file_id: &str) -> Result<gdrive_syncd::drive_client::RemoteFile, DriveError> {
+    async fn get_file(
+        &self,
+        file_id: &str,
+    ) -> Result<gdrive_syncd::drive_client::RemoteFile, DriveError> {
         self.0.get_file(file_id).await
     }
     async fn create_folder(
@@ -196,7 +213,14 @@ impl DriveBackend for MockDriveHandle {
         resumable: bool,
     ) -> Result<gdrive_syncd::drive_client::RemoteFile, DriveError> {
         self.0
-            .upload_new_file(name, parent_id, local_path, mime_type, modified_time, resumable)
+            .upload_new_file(
+                name,
+                parent_id,
+                local_path,
+                mime_type,
+                modified_time,
+                resumable,
+            )
             .await
     }
     async fn update_file_content(
@@ -241,6 +265,8 @@ impl DriveBackend for MockDriveHandle {
         export_mime_type: &str,
         dest_path: &std::path::Path,
     ) -> Result<String, DriveError> {
-        self.0.export_file(file_id, export_mime_type, dest_path).await
+        self.0
+            .export_file(file_id, export_mime_type, dest_path)
+            .await
     }
 }

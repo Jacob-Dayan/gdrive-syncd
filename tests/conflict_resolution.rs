@@ -8,7 +8,13 @@ use gdrive_syncd::db::StateStore;
 use gdrive_syncd::drive_client::mock::{MOCK_ROOT_ID, MockDriveBackend};
 use gdrive_syncd::sync_engine::SyncEngine;
 
-async fn setup_conflict_env() -> (TempDir, Config, StateStore, Arc<MockDriveBackend>, SyncEngine<MockDriveBackend>) {
+async fn setup_conflict_env() -> (
+    TempDir,
+    Config,
+    StateStore,
+    Arc<MockDriveBackend>,
+    SyncEngine<MockDriveBackend>,
+) {
     let dir = TempDir::new().unwrap();
     let sync_dir = dir.path().join("sync");
     let db_path = dir.path().join("state.db");
@@ -99,7 +105,9 @@ async fn divergent_edits_caught_on_local_pre_upload_check() {
         .unwrap();
 
     assert_eq!(
-        tokio::fs::read(cfg.sync_dir.join("notes.md")).await.unwrap(),
+        tokio::fs::read(cfg.sync_dir.join("notes.md"))
+            .await
+            .unwrap(),
         b"remote v2"
     );
     let conflicts = find_conflict_files(&cfg.sync_dir, "notes.conflict-");
@@ -113,13 +121,22 @@ async fn remote_trash_preserves_uncommitted_local_edits() {
     let (_dir, cfg, _db, mock, engine) = setup_conflict_env().await;
 
     let remote = mock
-        .seed_remote_file(Some("f3"), "important.txt", MOCK_ROOT_ID, b"v1", 1_700_000_000)
+        .seed_remote_file(
+            Some("f3"),
+            "important.txt",
+            MOCK_ROOT_ID,
+            b"v1",
+            1_700_000_000,
+        )
         .await;
     engine.reconcile_all().await.unwrap();
 
-    tokio::fs::write(cfg.sync_dir.join("important.txt"), b"uncommitted local work")
-        .await
-        .unwrap();
+    tokio::fs::write(
+        cfg.sync_dir.join("important.txt"),
+        b"uncommitted local work",
+    )
+    .await
+    .unwrap();
     mock.remote_trash(&remote.id).await.unwrap();
 
     engine.poll_remote_changes().await.unwrap();

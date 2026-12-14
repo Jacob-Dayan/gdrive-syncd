@@ -7,9 +7,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
-use crate::drive_client::{
-    ChangePage, DriveAbout, DriveBackend, DriveError, RemoteFile,
-};
+use crate::drive_client::{ChangePage, DriveAbout, DriveBackend, DriveError, RemoteFile};
 
 /// Wraps any [`DriveBackend`] and retries transient errors (`429`, `5xx`, network) with
 /// exponential backoff, jitter, `Retry-After` honoring, and cancellation awareness.
@@ -124,10 +122,8 @@ impl<B: DriveBackend> DriveBackend for RetryingDriveBackend<B> {
     }
 
     async fn get_start_page_token(&self) -> Result<String, DriveError> {
-        self.retry_op("get_start_page_token", || {
-            self.inner.get_start_page_token()
-        })
-        .await
+        self.retry_op("get_start_page_token", || self.inner.get_start_page_token())
+            .await
     }
 
     async fn list_changes(&self, page_token: &str) -> Result<ChangePage, DriveError> {

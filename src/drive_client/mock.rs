@@ -431,12 +431,10 @@ impl DriveBackend for MockDriveBackend {
     async fn list_changes(&self, page_token: &str) -> Result<ChangePage, DriveError> {
         let mut st = self.state.write().await;
         Self::pop_injected_error(&mut st)?;
-        let offset: usize = page_token
-            .parse()
-            .map_err(|_| DriveError::InvalidRequest {
-                status: 400,
-                message: format!("invalid mock page token: {page_token}"),
-            })?;
+        let offset: usize = page_token.parse().map_err(|_| DriveError::InvalidRequest {
+            status: 400,
+            message: format!("invalid mock page token: {page_token}"),
+        })?;
 
         if offset >= st.changes.len() {
             return Ok(ChangePage {
@@ -740,13 +738,11 @@ impl DriveBackend for MockDriveBackend {
                 .exports
                 .get(export_mime_type)
                 .cloned()
-                .ok_or_else(|| {
-                    DriveError::InvalidRequest {
-                        status: 400,
-                        message: format!(
-                            "export mime '{export_mime_type}' unavailable for mock doc {file_id}"
-                        ),
-                    }
+                .ok_or_else(|| DriveError::InvalidRequest {
+                    status: 400,
+                    message: format!(
+                        "export mime '{export_mime_type}' unavailable for mock doc {file_id}"
+                    ),
                 })?;
             st.ops.push(MockOp::Export {
                 file_id: file_id.to_string(),
@@ -801,7 +797,8 @@ mod tests {
     #[tokio::test]
     async fn retry_decorator_does_not_retry_non_retryable_errors() {
         let mock = MockDriveBackend::new();
-        mock.push_error(DriveError::NotFound("missing".into())).await;
+        mock.push_error(DriveError::NotFound("missing".into()))
+            .await;
         // Second error should never be popped if first failed immediately without retry.
         mock.push_error(DriveError::Auth("should not be reached".into()))
             .await;

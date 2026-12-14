@@ -17,6 +17,13 @@ A lightweight, fault-tolerant, bidirectional Google Drive sync daemon for Linux 
 
 ## Installation
 
+### Build Prerequisites
+
+- **Rust toolchain:** `rustc >= 1.91` and `cargo`
+- **Build-time C compiler:** `gcc` or `clang` (`cc`) to compile bundled SQLite and `ring`
+
+The resulting release binary is self-contained (pure-Rust `rustls` TLS and bundled SQLite) and has **zero** runtime shared-library dependencies on OpenSSL or system `libsqlite3`.
+
 ### Build from Source
 
 ```bash
@@ -45,7 +52,10 @@ Because `gdrive-syncd` runs locally on your machine, you provide your own OAuth2
 5. Navigate to **APIs & Services -> Credentials -> Create Credentials -> OAuth client ID**:
    - Set **Application type** to **Desktop app**.
    - Name it (e.g., `gdrive-syncd-linux`) and click **Create**.
-   - Download the client JSON file and save it as `~/.config/gdrive-syncd/credentials.json` (or pass `--credentials <PATH>` to `gdrive-syncd init`).
+   - Download the client JSON file and save it as `~/.config/gdrive-syncd/credentials.json` (or pass `--credentials <PATH>` to `gdrive-syncd init`), then restrict permissions:
+     ```bash
+     chmod 600 ~/.config/gdrive-syncd/credentials.json
+     ```
 
 ---
 
@@ -60,6 +70,7 @@ gdrive-syncd init
 Optional flags:
 - `--sync-dir <PATH>`: custom local sync folder (default `~/GoogleDrive`)
 - `--credentials <PATH>`: custom `credentials.json` path (default `~/.config/gdrive-syncd/credentials.json`)
+- `--data-dir <PATH>`: custom directory for `state.db` and `token_cache.json` (default `~/.local/share/gdrive-syncd`)
 - `--force`: overwrite an existing `config.toml`
 
 ### 2. Authenticate with Google Drive
@@ -68,7 +79,9 @@ Optional flags:
 gdrive-syncd auth
 ```
 
-This opens a local browser consent flow (`HTTPRedirect`), caches the refresh token at `~/.local/share/gdrive-syncd/token_cache.json` with `0600` permissions, and verifies access via `about.get`.
+This prints the Google OAuth2 consent URL, listens on a local `HTTPRedirect` callback port, caches the refresh token at `~/.local/share/gdrive-syncd/token_cache.json` with `0600` permissions, and verifies access via `about.get`.
+
+> **Headless / SSH Machines:** If the machine has no local browser, `gdrive-syncd auth` prints the bound callback port along with an SSH tunnel command (`ssh -L <port>:127.0.0.1:<port> <user>@<host>`). Run that tunnel from your local workstation and open the printed URL in your local browser.
 
 ### 3. Run the Daemon or One-Shot Commands
 
@@ -142,6 +155,14 @@ To keep the user daemon running after logout / across reboots:
 
 ```bash
 sudo loginctl enable-linger "$USER"
+```
+
+### `inotify` Watch Limits
+
+For very large directory trees, Linux's default `fs.inotify.max_user_watches` limit may be exhausted (`ENOSPC`). Exclude heavy dependency/build directories in `.gdriveignore` or raise the kernel watch limit:
+
+```bash
+sudo sysctl -w fs.inotify.max_user_watches=524288
 ```
 
 ---

@@ -2,8 +2,12 @@
 name = "gdrive-syncd"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.91"
 description = "Lightweight, fault-tolerant, bidirectional Google Drive sync daemon for Linux"
 license = "MIT"
+readme = "README.md"
+keywords = ["google-drive", "sync", "daemon", "linux", "inotify"]
+categories = ["command-line-utilities", "filesystem"]
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
