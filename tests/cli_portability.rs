@@ -1,0 +1,103 @@
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use tempfile::TempDir;
+
+fn run_clean_env(tmp: &Path, args: &[&str]) -> Output {
+    let bin = env!("CARGO_BIN_EXE_gdrive-syncd");
+    Command::new(bin)
+        .args(args)
+        .env_clear()
+        .env("HOME", tmp)
+        .env("XDG_CONFIG_HOME", tmp.join("cfg"))
+        .env("XDG_DATA_HOME", tmp.join("data"))
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn clean_env_init_and_status_respect_xdg_and_private_permissions() {
+    let tmp = TempDir::new().unwrap();
+
+    let init_out = run_clean_env(tmp.path(), &["init"]);
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+
+    let cfg_dir = tmp.path().join("cfg/gdrive-syncd");
+    let data_dir = tmp.path().join("data/gdrive-syncd");
+    let sync_dir = tmp.path().join("GoogleDrive");
+
+    assert!(cfg_dir.join("config.toml").is_file());
+    assert!(sync_dir.is_dir());
+    assert!(sync_dir.join(".gdriveignore").is_file());
+    assert!(data_dir.is_dir());
+
+    let cfg_mode = std::fs::metadata(&cfg_dir).unwrap().permissions().mode() & 0o777;
+    let data_mode = std::fs::metadata(&data_dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(cfg_mode, 0o700);
+    assert_eq!(data_mode, 0o700);
+
+    let status_out = run_clean_env(tmp.path(), &["status", "--json"]);
+    assert!(
+        status_out.status.success(),
+        "status failed: {}",
+        String::from_utf8_lossy(&status_out.stderr)
+    );
+    assert!(data_dir.join("state.db").is_file());
+
+    let parsed: serde_json::Value = serde_json::from_slice(&status_out.stdout).unwrap();
+    assert_eq!(parsed["total_files"], 0);
+    assert_eq!(parsed["total_dirs"], 0);
+}
+
+#[test]
+fn tilde_paths_in_config_expand_against_isolated_home() {
+    let tmp = TempDir::new().unwrap();
+    let custom_cfg = tmp.path().join("tilde_config.toml");
+    std::fs::write(
+        &custom_cfg,
+        r#"
+sync_dir = "~/MyDrive"
+credentials_path = "~/secrets/credentials.json"
+token_cache_path = "~/custom_data/token_cache.json"
+db_path = "~/custom_data/state.db"
+"#,
+    )
+    .unwrap();
+
+    let status_out = run_clean_env(
+        tmp.path(),
+        &[
+            "--config",
+            custom_cfg.to_str().unwrap(),
+            "status",
+            "--json",
+        ],
+    );
+    assert!(
+        status_out.status.success(),
+        "status with ~ config failed: {}",
+        String::from_utf8_lossy(&status_out.stderr)
+    );
+    assert!(tmp.path().join("custom_data/state.db").is_file());
+}
+
+#[test]
+fn missing_config_returns_clean_error_without_panic() {
+    let tmp = TempDir::new().unwrap();
+
+    let status_out = run_clean_env(tmp.path(), &["status"]);
+    assert!(!status_out.status.success());
+
+    let stderr = String::from_utf8_lossy(&status_out.stderr);
+    assert!(!stderr.contains("panicked at"), "unexpected panic: {stderr}");
+    assert!(
+        stderr.contains("configuration error") || stderr.contains("config"),
+        "expected helpful config error, got: {stderr}"
+    );
+}
