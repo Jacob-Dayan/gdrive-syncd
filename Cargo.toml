@@ -1,0 +1,45 @@
+[package]
+name = "gdrive-syncd"
+version = "0.1.0"
+edition = "2024"
+description = "Lightweight, fault-tolerant, bidirectional Google Drive sync daemon for Linux"
+license = "MIT"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+async-trait = "0.1"
+
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-journald = "0.3"
+
+google-drive3 = { version = "7.0", default-features = false, features = ["yup-oauth2", "ring"] }
+yup-oauth2 = { version = "12", default-features = false, features = ["hyper-rustls", "ring"] }
+http-body-util = "0.1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+mime = "0.3"
+mime_guess = "2"
+
+notify = "9"
+notify-debouncer-mini = "0.8"
+
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+ignore = "0.4"
+dirs = "6"
+
+md-5 = "0.10"
+hex = "0.4"
+dashmap = "6"
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+anyhow = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
