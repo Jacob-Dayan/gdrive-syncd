@@ -12,7 +12,6 @@ use std::time::Duration;
 use chrono::Utc;
 use tokio::sync::{Mutex, RwLock, mpsc};
 use tokio_util::sync::CancellationToken;
-use uuid::Uuid;
 
 use crate::config::Config;
 use crate::db::StateStore;
@@ -1299,29 +1298,33 @@ impl<B: DriveBackend> SyncEngine<B> {
             .parent()
             .unwrap_or(&self.config.sync_dir)
             .to_path_buf();
-        let temp_name = format!("{INTERNAL_TEMP_PREFIX}{}", Uuid::new_v4());
-        let temp_path = parent_abs.join(temp_name);
 
         let _lease = self.in_flight.acquire(PathBuf::from(rel_path));
 
-        let download_res = match export_mime {
-            Some(mime) => self.backend.export_file(&remote.id, mime, &temp_path).await,
-            None => self.backend.download_file(&remote.id, &temp_path).await,
-        };
+        // Stage download into a private (0600) same-filesystem TempPath so any early error
+        // automatically unlinks the partial file on drop.
+        let temp_path = tokio::task::spawn_blocking(move || {
+            tempfile::Builder::new()
+                .prefix(INTERNAL_TEMP_PREFIX)
+                .tempfile_in(&parent_abs)
+                .map(|named| named.into_temp_path())
+        })
+        .await
+        .map_err(|e| SyncError::Other(format!("temp file creation task panicked: {e}")))??;
 
-        let downloaded_md5 = match download_res {
-            Ok(md5) => md5,
-            Err(err) => {
-                let _ = tokio::fs::remove_file(&temp_path).await;
-                return Err(err.into());
+        let downloaded_md5 = match export_mime {
+            Some(mime) => {
+                self.backend
+                    .export_file(&remote.id, mime, &temp_path)
+                    .await?
             }
+            None => self.backend.download_file(&remote.id, &temp_path).await?,
         };
 
         if export_mime.is_none()
             && let Some(ref expected) = remote.md5_checksum
             && !downloaded_md5.eq_ignore_ascii_case(expected)
         {
-            let _ = tokio::fs::remove_file(&temp_path).await;
             return Err(SyncError::Integrity {
                 path: abs_path,
                 expected: expected.clone(),
@@ -1330,10 +1333,15 @@ impl<B: DriveBackend> SyncEngine<B> {
         }
 
         if let Some(remote_ts) = remote.modified_time {
-            set_file_mtime(temp_path.clone(), remote_ts).await?;
+            set_file_mtime(temp_path.to_path_buf(), remote_ts).await?;
         }
 
-        tokio::fs::rename(&temp_path, &abs_path).await?;
+        let abs_path_for_persist = abs_path.clone();
+        tokio::task::spawn_blocking(move || temp_path.persist(&abs_path_for_persist))
+            .await
+            .map_err(|e| SyncError::Other(format!("temp file persist task panicked: {e}")))?
+            .map_err(|e| SyncError::Io(e.error))?;
+
         let local_mtime = get_file_mtime(abs_path).await.ok();
 
         self.db
