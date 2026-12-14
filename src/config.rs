@@ -112,11 +112,32 @@ impl Config {
 
     /// Loads and validates a TOML configuration file from `path`.
     pub fn load(path: &Path) -> Result<Self, SyncError> {
+        Self::load_with_cli_hint(path, None)
+    }
+
+    /// Loads and validates a TOML configuration file from `path`, tailoring the missing-config
+    /// initialization prompt with `<argv[0]>` and `--config` when provided.
+    pub fn load_with_cli_hint(
+        path: &Path,
+        custom_config_arg: Option<&Path>,
+    ) -> Result<Self, SyncError> {
         let raw = std::fs::read_to_string(path).map_err(|e| {
-            SyncError::Config(format!(
-                "failed to read config file {}: {e}",
-                path.display()
-            ))
+            if e.kind() == std::io::ErrorKind::NotFound {
+                let prog = invoked_program_name();
+                let init_cmd = match custom_config_arg {
+                    Some(cfg_arg) => format!("{prog} --config {} init", cfg_arg.display()),
+                    None => format!("{prog} init"),
+                };
+                SyncError::Config(format!(
+                    "not initialized: config file not found at {}. Run `{init_cmd}` first.",
+                    path.display()
+                ))
+            } else {
+                SyncError::Config(format!(
+                    "failed to read config file {}: {e}",
+                    path.display()
+                ))
+            }
         })?;
         let mut cfg: Self = toml::from_str(&raw).map_err(|e| {
             SyncError::Config(format!(
@@ -212,6 +233,14 @@ pub fn ensure_private_dir(dir: &Path) -> Result<(), SyncError> {
     }
 
     Ok(())
+}
+
+/// Returns `argv[0]` if non-empty, falling back to `"gdrive-syncd"`.
+pub fn invoked_program_name() -> String {
+    std::env::args()
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "gdrive-syncd".to_string())
 }
 
 /// Expands a leading `~` or `~/` path segment to the current user's home directory.

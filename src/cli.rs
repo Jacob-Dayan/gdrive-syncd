@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::authenticate_interactive;
-use crate::config::{Config, ensure_private_dir, expand_tilde};
+use crate::config::{Config, ensure_private_dir, expand_tilde, invoked_program_name};
 use crate::db::StateStore;
 use crate::db::models::SyncSummary;
 use crate::drive_client::DriveBackend;
@@ -114,14 +114,19 @@ pub async fn execute_command(cli: Cli, cancel: CancellationToken) -> Result<(), 
             println!("  token_cache: {}", cfg.token_cache_path.display());
             println!("  database:    {}", cfg.db_path.display());
             println!();
+            let prog = invoked_program_name();
+            let auth_cmd = match cli.config.as_deref() {
+                Some(cfg_arg) => format!("{prog} --config {} auth", cfg_arg.display()),
+                None => format!("{prog} auth"),
+            };
             println!(
-                "Next steps:\n  1. Save your Google Cloud OAuth2 Desktop App JSON to {}\n  2. Run: gdrive-syncd auth",
+                "Next steps:\n  1. Save your Google Cloud OAuth2 Desktop App JSON to {}\n  2. Run: {auth_cmd}",
                 cfg.credentials_path.display()
             );
             Ok(())
         }
         Command::Auth => {
-            let cfg = Config::load(&config_path)?;
+            let cfg = Config::load_with_cli_hint(&config_path, cli.config.as_deref())?;
             authenticate_interactive(&cfg.credentials_path, &cfg.token_cache_path).await?;
             let backend =
                 GoogleDriveBackend::connect(&cfg.credentials_path, &cfg.token_cache_path).await?;
@@ -134,7 +139,7 @@ pub async fn execute_command(cli: Cli, cancel: CancellationToken) -> Result<(), 
             Ok(())
         }
         Command::Daemon => {
-            let cfg = Config::load(&config_path)?;
+            let cfg = Config::load_with_cli_hint(&config_path, cli.config.as_deref())?;
             let db = StateStore::open(&cfg.db_path).await?;
             let raw_backend =
                 GoogleDriveBackend::connect(&cfg.credentials_path, &cfg.token_cache_path).await?;
@@ -149,7 +154,7 @@ pub async fn execute_command(cli: Cli, cancel: CancellationToken) -> Result<(), 
             engine.run_daemon(cancel).await
         }
         Command::Status { json } => {
-            let summary = run_status(&config_path).await?;
+            let summary = run_status_with_hint(&config_path, cli.config.as_deref()).await?;
             if json {
                 let encoded = serde_json::to_string_pretty(&summary)
                     .map_err(|e| SyncError::Other(format!("JSON serialization failed: {e}")))?;
@@ -160,7 +165,7 @@ pub async fn execute_command(cli: Cli, cancel: CancellationToken) -> Result<(), 
             Ok(())
         }
         Command::Resync { full } => {
-            let cfg = Config::load(&config_path)?;
+            let cfg = Config::load_with_cli_hint(&config_path, cli.config.as_deref())?;
             let db = StateStore::open(&cfg.db_path).await?;
             if full {
                 db.delete_meta("start_page_token").await?;
@@ -258,7 +263,14 @@ pub async fn run_init(
 
 /// Loads config, opens the SQLite state store, and returns the current [`SyncSummary`].
 pub async fn run_status(config_path: &Path) -> Result<SyncSummary, SyncError> {
-    let cfg = Config::load(config_path)?;
+    run_status_with_hint(config_path, None).await
+}
+
+async fn run_status_with_hint(
+    config_path: &Path,
+    custom_config_arg: Option<&Path>,
+) -> Result<SyncSummary, SyncError> {
+    let cfg = Config::load_with_cli_hint(config_path, custom_config_arg)?;
     let db = StateStore::open(&cfg.db_path).await?;
     db.summary().await
 }

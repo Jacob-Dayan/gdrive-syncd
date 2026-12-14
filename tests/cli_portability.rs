@@ -85,17 +85,36 @@ db_path = "~/custom_data/state.db"
 #[test]
 fn missing_config_returns_clean_error_without_panic() {
     let tmp = TempDir::new().unwrap();
+    let bin = env!("CARGO_BIN_EXE_gdrive-syncd");
 
-    let status_out = run_clean_env(tmp.path(), &["status"]);
-    assert!(!status_out.status.success());
+    for subcmd in ["auth", "status"] {
+        let out = run_clean_env(tmp.path(), &[subcmd]);
+        assert!(!out.status.success());
 
-    let stderr = String::from_utf8_lossy(&status_out.stderr);
-    assert!(
-        !stderr.contains("panicked at"),
-        "unexpected panic: {stderr}"
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains("panicked at"),
+            "unexpected panic for {subcmd}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("os error 2"),
+            "unexpected raw OS errno for {subcmd}: {stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("{bin} init")),
+            "expected `{bin} init` prompt for {subcmd}, got: {stderr}"
+        );
+    }
+
+    let custom_cfg = tmp.path().join("custom.toml");
+    let custom_out = run_clean_env(
+        tmp.path(),
+        &["--config", custom_cfg.to_str().unwrap(), "auth"],
     );
+    assert!(!custom_out.status.success());
+    let custom_stderr = String::from_utf8_lossy(&custom_out.stderr);
     assert!(
-        stderr.contains("configuration error") || stderr.contains("config"),
-        "expected helpful config error, got: {stderr}"
+        custom_stderr.contains(&format!("{bin} --config {} init", custom_cfg.display())),
+        "expected custom --config init prompt, got: {custom_stderr}"
     );
 }
