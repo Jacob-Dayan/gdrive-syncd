@@ -1,0 +1,338 @@
+//! Command-line interface (`clap`) and subcommand handlers.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use clap::{Parser, Subcommand};
+use tokio_util::sync::CancellationToken;
+
+use crate::auth::authenticate_interactive;
+use crate::config::{Config, expand_tilde};
+use crate::db::StateStore;
+use crate::db::models::SyncSummary;
+use crate::drive_client::DriveBackend;
+use crate::drive_client::google::GoogleDriveBackend;
+use crate::drive_client::retry::RetryingDriveBackend;
+use crate::error::SyncError;
+use crate::ignore_rules::GDRIVEIGNORE_FILENAME;
+use crate::sync_engine::SyncEngine;
+
+const STARTER_GDRIVEIGNORE: &str = "\
+# Patterns in this file follow .gitignore syntax.
+# Built-in exclusions (.gdriveignore, *.swp, *~, .DS_Store, etc.) always apply.
+*.tmp
+";
+
+/// Bidirectional Google Drive sync daemon for Linux.
+#[derive(Debug, Parser)]
+#[command(name = "gdrive-syncd", version, about)]
+pub struct Cli {
+    /// Path to configuration TOML file (defaults to ~/.config/gdrive-syncd/config.toml).
+    #[arg(long, global = true, value_name = "PATH")]
+    pub config: Option<PathBuf>,
+
+    /// Log level filter (e.g. trace, debug, info, warn, error).
+    #[arg(long, global = true, default_value = "info", value_name = "LEVEL")]
+    pub log_level: String,
+
+    /// Emit structured logs directly to systemd journald (auto-enabled under JOURNAL_STREAM).
+    #[arg(long, global = true)]
+    pub journald: bool,
+
+    /// Subcommand to execute.
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// Available `gdrive-syncd` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Initialize configuration, sync directory, and starter .gdriveignore.
+    Init {
+        /// Local directory to synchronize with Google Drive.
+        #[arg(long, value_name = "PATH")]
+        sync_dir: Option<PathBuf>,
+
+        /// Path to OAuth2 Desktop App credentials.json.
+        #[arg(long, value_name = "PATH")]
+        credentials: Option<PathBuf>,
+
+        /// Overwrite existing config.toml if present.
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Perform interactive browser OAuth2 authentication and cache refresh token.
+    Auth,
+
+    /// Run the continuous bidirectional sync daemon.
+    Daemon,
+
+    /// Display current synchronization state and statistics.
+    Status {
+        /// Output status summary as pretty-printed JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Perform an immediate one-shot reconciliation with Google Drive.
+    Resync {
+        /// Clear saved change page token before reconciling from scratch.
+        #[arg(long)]
+        full: bool,
+    },
+}
+
+/// Resolves the effective configuration file path from `--config` or XDG default.
+pub fn resolve_config_path(cli_config: Option<&Path>) -> PathBuf {
+    cli_config
+        .map(expand_tilde)
+        .unwrap_or_else(Config::default_config_path)
+}
+
+/// Executes a parsed [`Cli`] command with the provided cancellation token.
+pub async fn execute_command(cli: Cli, cancel: CancellationToken) -> Result<(), SyncError> {
+    let config_path = resolve_config_path(cli.config.as_deref());
+
+    match cli.command {
+        Command::Init {
+            sync_dir,
+            credentials,
+            force,
+        } => {
+            let cfg = run_init(&config_path, sync_dir, credentials, force).await?;
+            println!("Initialized gdrive-syncd configuration:");
+            println!("  config:      {}", config_path.display());
+            println!("  sync_dir:    {}", cfg.sync_dir.display());
+            println!("  credentials: {}", cfg.credentials_path.display());
+            println!("  token_cache: {}", cfg.token_cache_path.display());
+            println!("  database:    {}", cfg.db_path.display());
+            println!();
+            println!(
+                "Next steps:\n  1. Save your Google Cloud OAuth2 Desktop App JSON to {}\n  2. Run: gdrive-syncd auth",
+                cfg.credentials_path.display()
+            );
+            Ok(())
+        }
+        Command::Auth => {
+            let cfg = Config::load(&config_path)?;
+            authenticate_interactive(&cfg.credentials_path, &cfg.token_cache_path).await?;
+            let backend =
+                GoogleDriveBackend::connect(&cfg.credentials_path, &cfg.token_cache_path).await?;
+            let about = backend.about().await?;
+            println!(
+                "Authenticated Google Drive account: {} ({})",
+                about.display_name.as_deref().unwrap_or("Unknown"),
+                about.email_address.as_deref().unwrap_or("no email")
+            );
+            Ok(())
+        }
+        Command::Daemon => {
+            let cfg = Config::load(&config_path)?;
+            let db = StateStore::open(&cfg.db_path).await?;
+            let raw_backend =
+                GoogleDriveBackend::connect(&cfg.credentials_path, &cfg.token_cache_path).await?;
+            let retrying = Arc::new(RetryingDriveBackend::new(
+                raw_backend,
+                cfg.max_retries,
+                Duration::from_millis(cfg.initial_backoff_ms),
+                Duration::from_secs(cfg.max_backoff_secs),
+                cancel.clone(),
+            ));
+            let engine = SyncEngine::new(cfg, db, retrying)?;
+            engine.run_daemon(cancel).await
+        }
+        Command::Status { json } => {
+            let summary = run_status(&config_path).await?;
+            if json {
+                let encoded = serde_json::to_string_pretty(&summary)
+                    .map_err(|e| SyncError::Other(format!("JSON serialization failed: {e}")))?;
+                println!("{encoded}");
+            } else {
+                print_human_status(&config_path, &summary);
+            }
+            Ok(())
+        }
+        Command::Resync { full } => {
+            let cfg = Config::load(&config_path)?;
+            let db = StateStore::open(&cfg.db_path).await?;
+            if full {
+                db.delete_meta("start_page_token").await?;
+                tracing::info!("cleared start_page_token for full resync");
+            }
+            let raw_backend =
+                GoogleDriveBackend::connect(&cfg.credentials_path, &cfg.token_cache_path).await?;
+            let retrying = Arc::new(RetryingDriveBackend::new(
+                raw_backend,
+                cfg.max_retries,
+                Duration::from_millis(cfg.initial_backoff_ms),
+                Duration::from_secs(cfg.max_backoff_secs),
+                cancel,
+            ));
+            let engine = SyncEngine::new(cfg, db.clone(), retrying)?;
+            engine.reconcile_all().await?;
+            let summary = db.summary().await?;
+            print_human_status(&config_path, &summary);
+            Ok(())
+        }
+    }
+}
+
+/// Initializes configuration, directories, and starter `.gdriveignore`.
+pub async fn run_init(
+    config_path: &Path,
+    sync_dir: Option<PathBuf>,
+    credentials: Option<PathBuf>,
+    force: bool,
+) -> Result<Config, SyncError> {
+    if config_path.exists() && !force {
+        return Err(SyncError::Config(format!(
+            "config already exists at {} (pass --force to overwrite)",
+            config_path.display()
+        )));
+    }
+
+    let mut cfg = Config::default();
+    if let Some(dir) = sync_dir {
+        cfg.sync_dir = expand_tilde(&dir);
+    }
+    if let Some(creds) = credentials {
+        cfg.credentials_path = expand_tilde(&creds);
+    }
+    cfg.expand_paths();
+    cfg.validate()?;
+
+    tokio::fs::create_dir_all(&cfg.sync_dir).await?;
+    if let Some(parent) = cfg.credentials_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    if let Some(parent) = cfg.token_cache_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    if let Some(parent) = cfg.db_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+
+    let ignore_path = cfg.sync_dir.join(GDRIVEIGNORE_FILENAME);
+    if !ignore_path.exists() {
+        tokio::fs::write(&ignore_path, STARTER_GDRIVEIGNORE).await?;
+    }
+
+    cfg.save(config_path)?;
+    Ok(cfg)
+}
+
+/// Loads config, opens the SQLite state store, and returns the current [`SyncSummary`].
+pub async fn run_status(config_path: &Path) -> Result<SyncSummary, SyncError> {
+    let cfg = Config::load(config_path)?;
+    let db = StateStore::open(&cfg.db_path).await?;
+    db.summary().await
+}
+
+fn print_human_status(config_path: &Path, summary: &SyncSummary) {
+    println!("gdrive-syncd status ({})", config_path.display());
+    println!(
+        "  root_folder_id:   {}",
+        summary.root_folder_id.as_deref().unwrap_or("<not resolved>")
+    );
+    println!(
+        "  start_page_token: {}",
+        summary.start_page_token.as_deref().unwrap_or("<none>")
+    );
+    println!(
+        "  last_sync_at:     {}",
+        summary.last_sync_at.as_deref().unwrap_or("<never>")
+    );
+    println!(
+        "  tracked items:    {} files, {} dirs",
+        summary.total_files, summary.total_dirs
+    );
+    println!(
+        "  states:           synced={}, pending_up={}, pending_down={}, conflicts={}, errors={}",
+        summary.synced,
+        summary.pending_upload,
+        summary.pending_download,
+        summary.conflicts,
+        summary.errors
+    );
+    if !summary.conflict_paths.is_empty() {
+        println!("  conflicts:");
+        for p in &summary.conflict_paths {
+            println!("    - {p}");
+        }
+    }
+    if !summary.error_paths.is_empty() {
+        println!("  errors:");
+        for p in &summary.error_paths {
+            println!("    - {p}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn parses_all_cli_subcommands() {
+        let cli = Cli::try_parse_from([
+            "gdrive-syncd",
+            "--config",
+            "/tmp/test.toml",
+            "--log-level",
+            "debug",
+            "--journald",
+            "resync",
+            "--full",
+        ])
+        .unwrap();
+
+        assert_eq!(cli.config, Some(PathBuf::from("/tmp/test.toml")));
+        assert_eq!(cli.log_level, "debug");
+        assert!(cli.journald);
+        assert!(matches!(cli.command, Command::Resync { full: true }));
+
+        let status = Cli::try_parse_from(["gdrive-syncd", "status", "--json"]).unwrap();
+        assert!(matches!(status.command, Command::Status { json: true }));
+    }
+
+    #[tokio::test]
+    async fn init_and_status_work_end_to_end_in_tempdir() {
+        let tmp = TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("config/config.toml");
+        let sync_dir = tmp.path().join("drive");
+        let creds_path = tmp.path().join("config/credentials.json");
+
+        let cfg = run_init(
+            &cfg_path,
+            Some(sync_dir.clone()),
+            Some(creds_path.clone()),
+            false,
+        )
+        .await
+        .unwrap();
+
+        assert!(cfg_path.exists());
+        assert!(sync_dir.is_dir());
+        assert!(sync_dir.join(GDRIVEIGNORE_FILENAME).is_file());
+        assert_eq!(cfg.sync_dir, sync_dir);
+
+        // Second init without --force must refuse to overwrite.
+        assert!(
+            run_init(&cfg_path, Some(sync_dir.clone()), Some(creds_path), false)
+                .await
+                .is_err()
+        );
+
+        // Patch db_path inside config to live in TempDir so status stays isolated.
+        let mut isolated = Config::load(&cfg_path).unwrap();
+        isolated.db_path = tmp.path().join("data/state.db");
+        isolated.save(&cfg_path).unwrap();
+
+        let summary = run_status(&cfg_path).await.unwrap();
+        assert_eq!(summary.total_files, 0);
+        assert_eq!(summary.total_dirs, 0);
+    }
+}
