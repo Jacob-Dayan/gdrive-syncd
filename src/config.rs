@@ -132,8 +132,10 @@ impl Config {
     /// Saves the configuration as pretty TOML to `path`, creating parent directories as needed.
     pub fn save(&self, path: &Path) -> Result<(), SyncError> {
         self.validate()?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            ensure_private_dir(parent).map_err(|e| {
                 SyncError::Config(format!(
                     "failed to create config directory {}: {e}",
                     parent.display()
@@ -192,6 +194,24 @@ impl Config {
         }
         Ok(())
     }
+}
+
+/// Creates `dir` if missing and enforces `0o700` permissions on newly created or app-owned
+/// (`gdrive-syncd`) directories without altering shared system/XDG parent folders.
+pub fn ensure_private_dir(dir: &Path) -> Result<(), SyncError> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let existed = dir.exists();
+    std::fs::create_dir_all(dir)?;
+
+    #[cfg(unix)]
+    if !existed || dir.file_name().and_then(|n| n.to_str()) == Some("gdrive-syncd") {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+
+    Ok(())
 }
 
 /// Expands a leading `~` or `~/` path segment to the current user's home directory.
@@ -269,5 +289,47 @@ mod tests {
             ..Config::default()
         };
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn expand_tilde_handles_home_subpath_and_passthrough() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(expand_tilde(Path::new("~")), home);
+        assert_eq!(
+            expand_tilde(Path::new("~/GoogleDrive/docs")),
+            home.join("GoogleDrive/docs")
+        );
+        assert_eq!(
+            expand_tilde(Path::new("relative/path.toml")),
+            PathBuf::from("relative/path.toml")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_private_dir_enforces_0700_and_save_allows_bare_filename() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().unwrap();
+        let private = dir.path().join("gdrive-syncd");
+        ensure_private_dir(&private).unwrap();
+        let mode = std::fs::metadata(&private).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+
+        // Saving to a path whose parent() is empty ("") must not fail create_dir_all("").
+        let _ = std::fs::metadata(Path::new(""));
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let cfg = Config {
+            sync_dir: dir.path().join("drive"),
+            credentials_path: dir.path().join("creds.json"),
+            token_cache_path: dir.path().join("tokens.json"),
+            db_path: dir.path().join("state.db"),
+            ..Config::default()
+        };
+        let save_res = cfg.save(Path::new("bare-config.toml"));
+        std::env::set_current_dir(prev).unwrap();
+        save_res.unwrap();
+        assert!(dir.path().join("bare-config.toml").is_file());
     }
 }

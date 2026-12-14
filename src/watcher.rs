@@ -167,17 +167,34 @@ impl FilesystemWatcher {
         debouncer
             .watcher()
             .watch(sync_dir, RecursiveMode::Recursive)
-            .map_err(|e| {
-                SyncError::Watcher(format!(
-                    "failed to watch directory {}: {e}",
-                    sync_dir.display()
-                ))
-            })?;
+            .map_err(|e| SyncError::Watcher(format_watch_error(sync_dir, e)))?;
 
         Ok(Self {
             _debouncer: debouncer,
         })
     }
+}
+
+fn format_watch_error(sync_dir: &Path, err: notify::Error) -> String {
+    let is_enospc = matches!(err.kind, notify::ErrorKind::MaxFilesWatch)
+        || matches!(&err.kind, notify::ErrorKind::Io(io_err) if io_err.raw_os_error() == Some(28));
+    if is_enospc {
+        return format!(
+            "inotify watch limit reached while watching {} ({err}). Increase fs.inotify.max_user_watches (e.g. `sudo sysctl -w fs.inotify.max_user_watches=524288`) or exclude large build/dependency directories in .gdriveignore",
+            sync_dir.display()
+        );
+    }
+
+    let is_emfile =
+        matches!(&err.kind, notify::ErrorKind::Io(io_err) if io_err.raw_os_error() == Some(24));
+    if is_emfile {
+        return format!(
+            "too many open inotify instances/files while watching {} ({err}). Increase fs.inotify.max_user_instances or open file descriptor limit",
+            sync_dir.display()
+        );
+    }
+
+    format!("failed to watch directory {}: {err}", sync_dir.display())
 }
 
 #[cfg(test)]
@@ -232,5 +249,17 @@ mod tests {
         .unwrap();
 
         assert!(received);
+    }
+
+    #[test]
+    fn format_watch_error_gives_actionable_enospc_guidance() {
+        let dir = Path::new("/example/sync");
+        let max_err = notify::Error::new(notify::ErrorKind::MaxFilesWatch);
+        let msg = format_watch_error(dir, max_err);
+        assert!(msg.contains("fs.inotify.max_user_watches"));
+
+        let enospc = notify::Error::io(std::io::Error::from_raw_os_error(28));
+        let msg_enospc = format_watch_error(dir, enospc);
+        assert!(msg_enospc.contains("fs.inotify.max_user_watches"));
     }
 }

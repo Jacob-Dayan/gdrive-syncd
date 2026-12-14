@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::authenticate_interactive;
-use crate::config::{Config, expand_tilde};
+use crate::config::{Config, ensure_private_dir, expand_tilde};
 use crate::db::StateStore;
 use crate::db::models::SyncSummary;
 use crate::drive_client::DriveBackend;
@@ -58,6 +58,10 @@ pub enum Command {
         #[arg(long, value_name = "PATH")]
         credentials: Option<PathBuf>,
 
+        /// Directory for state database and token cache (defaults to ~/.local/share/gdrive-syncd).
+        #[arg(long, value_name = "PATH")]
+        data_dir: Option<PathBuf>,
+
         /// Overwrite existing config.toml if present.
         #[arg(long)]
         force: bool,
@@ -99,9 +103,10 @@ pub async fn execute_command(cli: Cli, cancel: CancellationToken) -> Result<(), 
         Command::Init {
             sync_dir,
             credentials,
+            data_dir,
             force,
         } => {
-            let cfg = run_init(&config_path, sync_dir, credentials, force).await?;
+            let cfg = run_init(&config_path, sync_dir, credentials, data_dir, force).await?;
             println!("Initialized gdrive-syncd configuration:");
             println!("  config:      {}", config_path.display());
             println!("  sync_dir:    {}", cfg.sync_dir.display());
@@ -184,6 +189,7 @@ pub async fn run_init(
     config_path: &Path,
     sync_dir: Option<PathBuf>,
     credentials: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
     force: bool,
 ) -> Result<Config, SyncError> {
     if config_path.exists() && !force {
@@ -200,19 +206,46 @@ pub async fn run_init(
     if let Some(creds) = credentials {
         cfg.credentials_path = expand_tilde(&creds);
     }
+    if let Some(data) = data_dir {
+        let expanded = expand_tilde(&data);
+        cfg.token_cache_path = expanded.join("token_cache.json");
+        cfg.db_path = expanded.join("state.db");
+    }
     cfg.expand_paths();
     cfg.validate()?;
 
-    tokio::fs::create_dir_all(&cfg.sync_dir).await?;
-    if let Some(parent) = cfg.credentials_path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    if let Some(parent) = cfg.token_cache_path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    if let Some(parent) = cfg.db_path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
+    let sync_dir_to_create = cfg.sync_dir.clone();
+    let creds_parent = cfg
+        .credentials_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf);
+    let token_parent = cfg
+        .token_cache_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf);
+    let db_parent = cfg
+        .db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf);
+
+    tokio::task::spawn_blocking(move || -> Result<(), SyncError> {
+        std::fs::create_dir_all(&sync_dir_to_create)?;
+        if let Some(p) = creds_parent {
+            ensure_private_dir(&p)?;
+        }
+        if let Some(p) = token_parent {
+            ensure_private_dir(&p)?;
+        }
+        if let Some(p) = db_parent {
+            ensure_private_dir(&p)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| SyncError::Other(format!("directory setup task panicked: {e}")))??;
 
     let ignore_path = cfg.sync_dir.join(GDRIVEIGNORE_FILENAME);
     if !ignore_path.exists() {
@@ -280,7 +313,7 @@ mod tests {
         let cli = Cli::try_parse_from([
             "gdrive-syncd",
             "--config",
-            "/tmp/test.toml",
+            "custom/config.toml",
             "--log-level",
             "debug",
             "--journald",
@@ -289,7 +322,7 @@ mod tests {
         ])
         .unwrap();
 
-        assert_eq!(cli.config, Some(PathBuf::from("/tmp/test.toml")));
+        assert_eq!(cli.config, Some(PathBuf::from("custom/config.toml")));
         assert_eq!(cli.log_level, "debug");
         assert!(cli.journald);
         assert!(matches!(cli.command, Command::Resync { full: true }));
@@ -304,11 +337,13 @@ mod tests {
         let cfg_path = tmp.path().join("config/config.toml");
         let sync_dir = tmp.path().join("drive");
         let creds_path = tmp.path().join("config/credentials.json");
+        let data_dir = tmp.path().join("data");
 
         let cfg = run_init(
             &cfg_path,
             Some(sync_dir.clone()),
             Some(creds_path.clone()),
+            Some(data_dir.clone()),
             false,
         )
         .await
@@ -318,18 +353,21 @@ mod tests {
         assert!(sync_dir.is_dir());
         assert!(sync_dir.join(GDRIVEIGNORE_FILENAME).is_file());
         assert_eq!(cfg.sync_dir, sync_dir);
+        assert_eq!(cfg.db_path, data_dir.join("state.db"));
+        assert_eq!(cfg.token_cache_path, data_dir.join("token_cache.json"));
 
         // Second init without --force must refuse to overwrite.
         assert!(
-            run_init(&cfg_path, Some(sync_dir.clone()), Some(creds_path), false)
-                .await
-                .is_err()
+            run_init(
+                &cfg_path,
+                Some(sync_dir),
+                Some(creds_path),
+                Some(data_dir),
+                false,
+            )
+            .await
+            .is_err()
         );
-
-        // Patch db_path inside config to live in TempDir so status stays isolated.
-        let mut isolated = Config::load(&cfg_path).unwrap();
-        isolated.db_path = tmp.path().join("data/state.db");
-        isolated.save(&cfg_path).unwrap();
 
         let summary = run_status(&cfg_path).await.unwrap();
         assert_eq!(summary.total_files, 0);
