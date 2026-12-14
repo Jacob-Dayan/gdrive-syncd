@@ -1,0 +1,19 @@
+[Unit]
+Description=gdrive-syncd Bidirectional Google Drive Sync Daemon
+Documentation=https://github.com/your-org/gdrive-syncd
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/gdrive-syncd daemon --journald
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+Environment=RUST_LOG=info
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
