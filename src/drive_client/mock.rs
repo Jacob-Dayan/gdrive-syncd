@@ -19,30 +19,61 @@ pub const MOCK_ROOT_ID: &str = "root-folder-id";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MockOp {
     /// Folder created remotely.
-    CreateFolder { name: String, parent_id: String },
+    CreateFolder {
+        /// Folder name.
+        name: String,
+        /// Remote parent folder ID.
+        parent_id: String,
+    },
     /// New file uploaded.
     UploadNew {
+        /// Uploaded file name.
         name: String,
+        /// Remote parent folder ID.
         parent_id: String,
+        /// Whether resumable upload protocol was requested.
         resumable: bool,
     },
     /// Existing file content updated.
-    UpdateContent { file_id: String, resumable: bool },
+    UpdateContent {
+        /// Target remote file ID.
+        file_id: String,
+        /// Whether resumable upload protocol was requested.
+        resumable: bool,
+    },
     /// File or folder moved/renamed.
     MoveOrRename {
+        /// Target remote file or folder ID.
         file_id: String,
+        /// Optional new remote name.
         new_name: Option<String>,
+        /// Optional parent folder ID added.
         add_parent: Option<String>,
+        /// Optional parent folder ID removed.
         remove_parent: Option<String>,
     },
     /// File or folder trashed.
-    Trash { file_id: String },
+    Trash {
+        /// Target remote file or folder ID.
+        file_id: String,
+    },
     /// File or folder permanently deleted.
-    Delete { file_id: String },
+    Delete {
+        /// Target remote file or folder ID.
+        file_id: String,
+    },
     /// File downloaded.
-    Download { file_id: String },
+    Download {
+        /// Downloaded remote file ID.
+        file_id: String,
+    },
     /// Google Workspace document exported.
-    Export { file_id: String, mime_type: String },
+    Export {
+        /// Exported Workspace document ID.
+        file_id: String,
+        /// Target export MIME type.
+        mime_type: String,
+    },
 }
 
 #[derive(Debug, Clone)]
