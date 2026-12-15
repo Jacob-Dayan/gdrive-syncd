@@ -6,7 +6,7 @@ use std::path::Path;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use google_drive3::DriveHub;
-use google_drive3::api::File as DriveApiFile;
+use google_drive3::api::{File as DriveApiFile, Scope};
 use google_drive3::common::Response as DriveResponse;
 use http_body_util::BodyExt;
 use md5::{Digest, Md5};
@@ -48,6 +48,7 @@ impl DriveBackend for GoogleDriveBackend {
             .hub
             .about()
             .get()
+            .add_scope(Scope::Full)
             .param("fields", "user(displayName,emailAddress)")
             .doit()
             .await
@@ -69,6 +70,7 @@ impl DriveBackend for GoogleDriveBackend {
             .hub
             .files()
             .get(root_ref)
+            .add_scope(Scope::Full)
             .param("fields", "id")
             .supports_all_drives(true)
             .doit()
@@ -84,6 +86,7 @@ impl DriveBackend for GoogleDriveBackend {
             .hub
             .changes()
             .get_start_page_token()
+            .add_scope(Scope::Full)
             .supports_all_drives(true)
             .doit()
             .await
@@ -99,6 +102,7 @@ impl DriveBackend for GoogleDriveBackend {
             .hub
             .changes()
             .list(page_token)
+            .add_scope(Scope::Full)
             .spaces("drive")
             .include_removed(true)
             .supports_all_drives(true)
@@ -141,6 +145,7 @@ impl DriveBackend for GoogleDriveBackend {
                 .hub
                 .files()
                 .list()
+                .add_scope(Scope::Full)
                 .spaces("drive")
                 .q("trashed = false")
                 .page_size(1000)
@@ -175,6 +180,7 @@ impl DriveBackend for GoogleDriveBackend {
             .hub
             .files()
             .get(file_id)
+            .add_scope(Scope::Full)
             .supports_all_drives(true)
             .param("fields", FILE_FIELDS)
             .doit()
@@ -201,6 +207,7 @@ impl DriveBackend for GoogleDriveBackend {
             .hub
             .files()
             .create(meta)
+            .add_scope(Scope::Full)
             .supports_all_drives(true)
             .param("fields", FILE_FIELDS)
             .upload(Cursor::new(Vec::<u8>::new()), mime)
@@ -239,6 +246,7 @@ impl DriveBackend for GoogleDriveBackend {
             .hub
             .files()
             .create(meta)
+            .add_scope(Scope::Full)
             .supports_all_drives(true)
             .param("fields", FILE_FIELDS);
 
@@ -278,6 +286,7 @@ impl DriveBackend for GoogleDriveBackend {
             .hub
             .files()
             .update(meta, file_id)
+            .add_scope(Scope::Full)
             .supports_all_drives(true)
             .param("fields", FILE_FIELDS);
 
@@ -308,6 +317,7 @@ impl DriveBackend for GoogleDriveBackend {
             .hub
             .files()
             .update(meta, file_id)
+            .add_scope(Scope::Full)
             .supports_all_drives(true)
             .param("fields", FILE_FIELDS);
 
@@ -331,6 +341,7 @@ impl DriveBackend for GoogleDriveBackend {
         self.hub
             .files()
             .update(meta, file_id)
+            .add_scope(Scope::Full)
             .supports_all_drives(true)
             .param("fields", "id,trashed")
             .doit_without_upload()
@@ -343,6 +354,7 @@ impl DriveBackend for GoogleDriveBackend {
         self.hub
             .files()
             .delete(file_id)
+            .add_scope(Scope::Full)
             .supports_all_drives(true)
             .doit()
             .await
@@ -355,6 +367,7 @@ impl DriveBackend for GoogleDriveBackend {
             .hub
             .files()
             .get(file_id)
+            .add_scope(Scope::Full)
             .supports_all_drives(true)
             .param("alt", "media")
             .doit()
@@ -374,6 +387,7 @@ impl DriveBackend for GoogleDriveBackend {
             .hub
             .files()
             .export(file_id, export_mime_type)
+            .add_scope(Scope::Full)
             .doit()
             .await
             .map_err(map_google_error)?;
@@ -475,10 +489,138 @@ fn map_google_error(err: google_drive3::Error) -> DriveError {
         google_drive3::Error::HttpError(e) => DriveError::Network(e.to_string()),
         google_drive3::Error::Io(e) => DriveError::Network(e.to_string()),
         google_drive3::Error::MissingToken(e) => DriveError::Auth(e.to_string()),
-        google_drive3::Error::BadRequest(val) => DriveError::InvalidRequest {
-            status: 400,
-            message: val.to_string(),
-        },
+        google_drive3::Error::BadRequest(val) => map_bad_request_json(&val),
         other => DriveError::Other(other.to_string()),
+    }
+}
+
+fn map_bad_request_json(val: &serde_json::Value) -> DriveError {
+    let err_obj = val.get("error");
+    let code = err_obj
+        .and_then(|e| e.get("code"))
+        .and_then(|c| c.as_u64())
+        .and_then(|c| u16::try_from(c).ok())
+        .unwrap_or(400);
+    let message = err_obj
+        .and_then(|e| e.get("message"))
+        .and_then(|m| m.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| val.to_string());
+
+    let is_rate_limit_reason = err_obj
+        .and_then(|e| e.get("errors"))
+        .and_then(|arr| arr.as_array())
+        .is_some_and(|items| {
+            items.iter().any(|item| {
+                matches!(
+                    item.get("reason").and_then(|r| r.as_str()),
+                    Some(
+                        "rateLimitExceeded"
+                            | "userRateLimitExceeded"
+                            | "quotaExceeded"
+                            | "sharingRateLimitExceeded"
+                    )
+                )
+            })
+        });
+
+    match code {
+        429 => DriveError::RateLimited {
+            retry_after_secs: None,
+            message,
+        },
+        403 if is_rate_limit_reason => DriveError::RateLimited {
+            retry_after_secs: None,
+            message,
+        },
+        401 => DriveError::Auth(message),
+        404 => DriveError::NotFound(message),
+        500..=599 => DriveError::ServerError {
+            status: code,
+            message,
+        },
+        _ => DriveError::InvalidRequest {
+            status: code,
+            message,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn full_scope_matches_auth_drive_scopes() {
+        assert_eq!(Scope::Full.as_ref(), crate::auth::DRIVE_SCOPES[0]);
+    }
+
+    #[test]
+    fn maps_google_json_errors_to_typed_drive_errors() {
+        let not_found = json!({
+            "error": {
+                "code": 404,
+                "message": "File not found: 0ABlEWv9LhQAmUk9PVA.",
+                "errors": [{ "reason": "notFound" }]
+            }
+        });
+        assert!(matches!(
+            map_bad_request_json(&not_found),
+            DriveError::NotFound(_)
+        ));
+
+        let unauth = json!({
+            "error": { "code": 401, "message": "Invalid Credentials" }
+        });
+        assert!(matches!(map_bad_request_json(&unauth), DriveError::Auth(_)));
+
+        let rate_429 = json!({
+            "error": { "code": 429, "message": "Too many requests" }
+        });
+        assert!(matches!(
+            map_bad_request_json(&rate_429),
+            DriveError::RateLimited { .. }
+        ));
+
+        let rate_403 = json!({
+            "error": {
+                "code": 403,
+                "message": "User rate limit exceeded.",
+                "errors": [{ "reason": "userRateLimitExceeded" }]
+            }
+        });
+        assert!(matches!(
+            map_bad_request_json(&rate_403),
+            DriveError::RateLimited { .. }
+        ));
+
+        let forbidden_403 = json!({
+            "error": {
+                "code": 403,
+                "message": "Insufficient File Permissions",
+                "errors": [{ "reason": "insufficientFilePermissions" }]
+            }
+        });
+        assert!(matches!(
+            map_bad_request_json(&forbidden_403),
+            DriveError::InvalidRequest { status: 403, .. }
+        ));
+
+        let server_503 = json!({
+            "error": { "code": 503, "message": "Backend Error" }
+        });
+        assert!(matches!(
+            map_bad_request_json(&server_503),
+            DriveError::ServerError { status: 503, .. }
+        ));
+
+        let bad_400 = json!({
+            "error": { "code": 400, "message": "Invalid Value" }
+        });
+        assert!(matches!(
+            map_bad_request_json(&bad_400),
+            DriveError::InvalidRequest { status: 400, .. }
+        ));
     }
 }
