@@ -3,7 +3,7 @@
 //! All disk I/O runs inside `tokio::task::spawn_blocking` so Tokio worker threads are never blocked.
 
 use std::fs::{File, FileTimes, OpenOptions};
-use std::io::{BufReader, Read};
+use std::io::Read;
 use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -16,12 +16,11 @@ const HASH_BUF_SIZE: usize = 64 * 1024;
 /// Computes the lowercase hexadecimal MD5 digest of `path` using buffered streaming in `spawn_blocking`.
 pub async fn hash_file_md5(path: PathBuf) -> Result<String, SyncError> {
     tokio::task::spawn_blocking(move || {
-        let file = File::open(&path)?;
-        let mut reader = BufReader::with_capacity(HASH_BUF_SIZE, file);
+        let mut file = File::open(&path)?;
         let mut hasher = Md5::new();
         let mut buf = [0u8; HASH_BUF_SIZE];
         loop {
-            let n = reader.read(&mut buf)?;
+            let n = file.read(&mut buf)?;
             if n == 0 {
                 break;
             }

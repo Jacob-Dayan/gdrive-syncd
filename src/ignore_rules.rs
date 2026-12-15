@@ -12,56 +12,35 @@ pub const INTERNAL_TEMP_PREFIX: &str = ".gdrive-syncd-tmp-";
 /// Name of the user ignore file inside the sync directory.
 pub const GDRIVEIGNORE_FILENAME: &str = ".gdriveignore";
 
-/// Built-in filename globs/patterns that are always excluded from sync.
-const BUILTIN_PATTERNS: &[&str] = &[
-    ".gdriveignore",
-    ".gdrive-syncd-tmp-*",
-    "*.swp",
-    "*.swo",
-    "*.swn",
-    "*~",
-    ".#*",
-    "#*#",
-    "4913",
-    ".DS_Store",
-    "Thumbs.db",
-];
-
 /// Evaluates whether a relative path under `sync_dir` should be excluded from synchronization.
 #[derive(Debug, Clone)]
 pub struct IgnoreMatcher {
     sync_dir: PathBuf,
-    builtins: Gitignore,
+    has_user_rules: bool,
     user_rules: Gitignore,
 }
 
 impl IgnoreMatcher {
     /// Loads built-in exclusions, `<sync_dir>/.gdriveignore` (if present), and `extra_patterns`.
     pub fn load(sync_dir: &Path, extra_patterns: &[String]) -> Result<Self, SyncError> {
-        let mut builtin_builder = GitignoreBuilder::new(sync_dir);
-        for pat in BUILTIN_PATTERNS {
-            builtin_builder.add_line(None, pat).map_err(|e| {
-                SyncError::Config(format!("invalid built-in ignore pattern '{pat}': {e}"))
-            })?;
-        }
-        let builtins = builtin_builder
-            .build()
-            .map_err(|e| SyncError::Config(format!("failed to compile built-in ignores: {e}")))?;
-
         let mut user_builder = GitignoreBuilder::new(sync_dir);
+        let mut has_user_rules = false;
+
         let ignore_file = sync_dir.join(GDRIVEIGNORE_FILENAME);
-        if ignore_file.exists()
-            && let Some(err) = user_builder.add(&ignore_file)
-        {
-            tracing::warn!(
-                path = %ignore_file.display(),
-                error = %err,
-                "warning while parsing .gdriveignore"
-            );
+        if ignore_file.exists() {
+            has_user_rules = true;
+            if let Some(err) = user_builder.add(&ignore_file) {
+                tracing::warn!(
+                    path = %ignore_file.display(),
+                    error = %err,
+                    "warning while parsing .gdriveignore"
+                );
+            }
         }
         for pat in extra_patterns {
             let trimmed = pat.trim();
             if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                has_user_rules = true;
                 user_builder.add_line(None, trimmed).map_err(|e| {
                     SyncError::Config(format!("invalid ignore pattern '{trimmed}': {e}"))
                 })?;
@@ -73,7 +52,7 @@ impl IgnoreMatcher {
 
         Ok(Self {
             sync_dir: sync_dir.to_path_buf(),
-            builtins,
+            has_user_rules,
             user_rules,
         })
     }
@@ -114,15 +93,11 @@ impl IgnoreMatcher {
             }
         }
 
-        let abs_path = self.sync_dir.join(rel_path);
-        if self
-            .builtins
-            .matched_path_or_any_parents(&abs_path, is_dir)
-            .is_ignore()
-        {
-            return true;
+        if !self.has_user_rules {
+            return false;
         }
 
+        let abs_path = self.sync_dir.join(rel_path);
         // Evaluate user `.gdriveignore` rules using `matched_path_or_any_parents`.
         self.user_rules
             .matched_path_or_any_parents(&abs_path, is_dir)

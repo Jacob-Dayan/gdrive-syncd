@@ -38,6 +38,8 @@ impl StateStore {
                 PRAGMA synchronous = NORMAL;
                 PRAGMA foreign_keys = ON;
                 PRAGMA busy_timeout = 5000;
+                PRAGMA temp_store = MEMORY;
+                PRAGMA cache_size = -8000;
 
                 CREATE TABLE IF NOT EXISTS files (
                     file_id TEXT PRIMARY KEY,
