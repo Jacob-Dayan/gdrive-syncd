@@ -139,8 +139,10 @@ impl DriveBackend for GoogleDriveBackend {
     async fn list_all_files(&self) -> Result<Vec<RemoteFile>, DriveError> {
         let mut all = Vec::new();
         let mut page_token: Option<String> = None;
+        let mut page: usize = 0;
 
         loop {
+            page += 1;
             let mut call = self
                 .hub
                 .files()
@@ -165,6 +167,11 @@ impl DriveBackend for GoogleDriveBackend {
                     }
                 }
             }
+            tracing::info!(
+                page,
+                files_fetched = all.len(),
+                "fetched remote Drive file list page"
+            );
 
             match file_list.next_page_token {
                 Some(next) if !next.is_empty() => page_token = Some(next),

@@ -107,6 +107,7 @@ impl<B: DriveBackend> SyncEngine<B> {
         self.reload_ignore().await?;
 
         let root_id = self.ensure_root_id().await?;
+        tracing::info!(root_id = %root_id, "fetching remote Google Drive inventory");
         // Capture start_page_token BEFORE listing files so no concurrent remote changes are missed.
         let start_token = self.backend.get_start_page_token().await?;
         let remote_files = self.backend.list_all_files().await?;
@@ -126,6 +127,12 @@ impl<B: DriveBackend> SyncEngine<B> {
         );
 
         let local_scan = self.scan_local_tree().await?;
+        tracing::info!(
+            remote_items = resolved_remote.len(),
+            local_files = local_scan.files.len(),
+            local_dirs = local_scan.dirs.len(),
+            "reconciling local and remote files"
+        );
         let local_dir_set: HashSet<String> = local_scan.dirs.iter().cloned().collect();
         let local_file_set: HashSet<String> = local_scan.files.iter().cloned().collect();
 
@@ -500,6 +507,7 @@ impl<B: DriveBackend> SyncEngine<B> {
         self.db
             .set_meta("last_sync_at", &Utc::now().to_rfc3339())
             .await?;
+        tracing::info!(start_page_token = %start_token, "reconciliation complete");
 
         Ok(())
     }
@@ -542,6 +550,10 @@ impl<B: DriveBackend> SyncEngine<B> {
         if candidate_rels.is_empty() {
             return Ok(());
         }
+        tracing::debug!(
+            paths = candidate_rels.len(),
+            "processing local filesystem changes"
+        );
 
         let mut existing_dirs: Vec<String> = Vec::new();
         let mut existing_files: Vec<String> = Vec::new();
@@ -838,6 +850,7 @@ impl<B: DriveBackend> SyncEngine<B> {
 
         let _guard = self.sync_lock.lock().await;
         let root_id = self.ensure_root_id().await?;
+        tracing::debug!(page_token = %page_token, "polling remote Drive changes");
 
         let mut raw_changes: Vec<RemoteChange> = Vec::new();
         let new_start_token: String;
@@ -865,6 +878,7 @@ impl<B: DriveBackend> SyncEngine<B> {
                 .await?;
             return Ok(());
         }
+        tracing::info!(changes = raw_changes.len(), "applying remote Drive changes");
 
         // Collapse multiple changes for the same file_id keeping the latest state.
         let mut latest_by_id: HashMap<String, RemoteChange> = HashMap::new();
@@ -1222,7 +1236,20 @@ impl<B: DriveBackend> SyncEngine<B> {
 
     /// Runs the continuous daemon event loop until `shutdown` is cancelled.
     pub async fn run_daemon(&self, shutdown: CancellationToken) -> Result<(), SyncError> {
-        self.reconcile_all().await?;
+        tracing::info!(
+            sync_dir = %self.config.sync_dir.display(),
+            "starting gdrive-syncd daemon; running initial reconciliation"
+        );
+
+        tokio::select! {
+            _ = shutdown.cancelled() => {
+                tracing::info!("shutdown signal received during initial reconciliation; stopping cleanly");
+                return Ok(());
+            }
+            res = self.reconcile_all() => {
+                res?;
+            }
+        }
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let _watcher = FilesystemWatcher::start(
@@ -1241,7 +1268,7 @@ impl<B: DriveBackend> SyncEngine<B> {
             sync_dir = %self.config.sync_dir.display(),
             poll_interval_secs = self.config.poll_interval_secs,
             debounce_ms = self.config.debounce_ms,
-            "sync daemon started"
+            "sync daemon ready and watching for changes"
         );
 
         loop {
@@ -1253,14 +1280,30 @@ impl<B: DriveBackend> SyncEngine<B> {
                 maybe_ev = rx.recv() => {
                     match maybe_ev {
                         Some(WatchEvent::Paths(paths)) => {
-                            if let Err(err) = self.handle_local_paths(paths).await {
-                                tracing::error!(error = %err, "failed handling local filesystem changes");
+                            tokio::select! {
+                                _ = shutdown.cancelled() => {
+                                    tracing::info!("shutdown signal received during local sync; stopping daemon");
+                                    break;
+                                }
+                                res = self.handle_local_paths(paths) => {
+                                    if let Err(err) = res {
+                                        tracing::error!(error = %err, "failed handling local filesystem changes");
+                                    }
+                                }
                             }
                         }
                         Some(WatchEvent::Rescan) => {
                             tracing::warn!("watcher missed events; triggering full reconciliation");
-                            if let Err(err) = self.reconcile_all().await {
-                                tracing::error!(error = %err, "full reconciliation after watcher rescan failed");
+                            tokio::select! {
+                                _ = shutdown.cancelled() => {
+                                    tracing::info!("shutdown signal received during rescan; stopping daemon");
+                                    break;
+                                }
+                                res = self.reconcile_all() => {
+                                    if let Err(err) = res {
+                                        tracing::error!(error = %err, "full reconciliation after watcher rescan failed");
+                                    }
+                                }
                             }
                         }
                         None => {
@@ -1270,8 +1313,16 @@ impl<B: DriveBackend> SyncEngine<B> {
                     }
                 }
                 _ = poll_interval.tick() => {
-                    if let Err(err) = self.poll_remote_changes().await {
-                        tracing::error!(error = %err, "failed polling remote Drive changes");
+                    tokio::select! {
+                        _ = shutdown.cancelled() => {
+                            tracing::info!("shutdown signal received during remote poll; stopping daemon");
+                            break;
+                        }
+                        res = self.poll_remote_changes() => {
+                            if let Err(err) = res {
+                                tracing::error!(error = %err, "failed polling remote Drive changes");
+                            }
+                        }
                     }
                     self.in_flight.prune_expired();
                 }
@@ -1312,6 +1363,13 @@ impl<B: DriveBackend> SyncEngine<B> {
         .await
         .map_err(|e| SyncError::Other(format!("temp file creation task panicked: {e}")))??;
 
+        tracing::info!(
+            path = %rel_path,
+            size_bytes = ?remote.size,
+            export = export_mime.is_some(),
+            "pulling remote file"
+        );
+
         let downloaded_md5 = match export_mime {
             Some(mime) => {
                 self.backend
@@ -1341,6 +1399,7 @@ impl<B: DriveBackend> SyncEngine<B> {
             .await
             .map_err(|e| SyncError::Other(format!("temp file persist task panicked: {e}")))?
             .map_err(|e| SyncError::Io(e.error))?;
+        tracing::debug!(path = %rel_path, "saved remote file");
 
         let local_mtime = get_file_mtime(abs_path).await.ok();
 
@@ -1365,6 +1424,12 @@ impl<B: DriveBackend> SyncEngine<B> {
         let abs_path = self.config.sync_dir.join(rel_path);
         let meta = tokio::fs::metadata(&abs_path).await?;
         let resumable = meta.len() >= self.config.resumable_upload_threshold_bytes;
+        tracing::info!(
+            path = %rel_path,
+            size_bytes = meta.len(),
+            resumable,
+            "uploading new file"
+        );
         let local_mtime = get_file_mtime(abs_path.clone()).await.ok();
         let local_md5 = hash_file_md5(abs_path.clone()).await?;
         let mime_type = guess_mime(rel_path);
@@ -1460,6 +1525,12 @@ impl<B: DriveBackend> SyncEngine<B> {
 
         let meta = tokio::fs::metadata(&abs_path).await?;
         let resumable = meta.len() >= self.config.resumable_upload_threshold_bytes;
+        tracing::info!(
+            path = %rec.local_rel_path,
+            size_bytes = meta.len(),
+            resumable,
+            "updating remote file"
+        );
         let local_mtime = get_file_mtime(abs_path.clone()).await.ok();
         let mime_type = guess_mime(&rec.local_rel_path);
 
@@ -1486,6 +1557,11 @@ impl<B: DriveBackend> SyncEngine<B> {
     }
 
     async fn remove_remote_item(&self, file_id: &str) -> Result<(), SyncError> {
+        tracing::info!(
+            file_id,
+            trash = self.config.trash_on_delete,
+            "removing remote item"
+        );
         if self.config.trash_on_delete {
             self.backend.trash_file(file_id).await?;
         } else {

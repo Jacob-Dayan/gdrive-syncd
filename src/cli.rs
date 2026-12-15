@@ -125,9 +125,7 @@ pub async fn execute_command(cli: Cli, cancel: CancellationToken) -> Result<(), 
                 Some(cfg_arg) => format!("--config {} ", cfg_arg.display()),
                 None => String::new(),
             };
-            println!(
-                "Next steps:\n  1. Run: {prog} {cfg_flag}auth\n  2. Run: {prog} {cfg_flag}daemon"
-            );
+            println!("Next step:\n  Run: {prog} {cfg_flag}auth");
             Ok(())
         }
         Command::Auth => {
@@ -143,6 +141,12 @@ pub async fn execute_command(cli: Cli, cancel: CancellationToken) -> Result<(), 
                 about.display_name.as_deref().unwrap_or("Unknown"),
                 about.email_address.as_deref().unwrap_or("no email")
             );
+            let prog = invoked_program_name();
+            let cfg_flag = match cli.config.as_deref() {
+                Some(cfg_arg) => format!("--config {} ", cfg_arg.display()),
+                None => String::new(),
+            };
+            println!("\nNext step:\n  Run: {prog} {cfg_flag}daemon");
             Ok(())
         }
         Command::Daemon => {

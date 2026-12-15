@@ -1,5 +1,7 @@
 //! Entrypoint for the `gdrive-syncd` binary.
 
+use std::io::IsTerminal;
+
 use anyhow::Result;
 use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
@@ -19,7 +21,8 @@ fn init_tracing(log_level: &str, force_journald: bool) {
     let env_filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(log_level));
 
-    let use_journald = force_journald || std::env::var_os("JOURNAL_STREAM").is_some();
+    let use_journald = force_journald
+        || (std::env::var_os("JOURNAL_STREAM").is_some() && !std::io::stderr().is_terminal());
     if use_journald {
         match tracing_journald::layer() {
             Ok(journald_layer) => {
@@ -54,7 +57,7 @@ fn spawn_shutdown_handler(cancel: CancellationToken) {
 
         tokio::select! {
             _ = ctrl_c => {
-                tracing::info!("received SIGINT");
+                tracing::info!("received SIGINT; shutting down (press Ctrl-C again to force exit)");
             }
             _ = async {
                 if let Some(ref mut s) = sigterm {
@@ -63,10 +66,15 @@ fn spawn_shutdown_handler(cancel: CancellationToken) {
                     std::future::pending::<()>().await;
                 }
             } => {
-                tracing::info!("received SIGTERM");
+                tracing::info!("received SIGTERM; shutting down");
             }
         }
         cancel.cancel();
+
+        if tokio::signal::ctrl_c().await.is_ok() {
+            tracing::warn!("received second SIGINT; forcing exit");
+            std::process::exit(130);
+        }
     });
 }
 
