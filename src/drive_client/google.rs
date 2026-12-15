@@ -1,7 +1,9 @@
 //! Real `google-drive3` implementation of [`DriveBackend`].
 
+use std::collections::{HashSet, VecDeque};
 use std::io::Cursor;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -10,7 +12,7 @@ use google_drive3::api::{File as DriveApiFile, Scope};
 use google_drive3::common::Response as DriveResponse;
 use http_body_util::BodyExt;
 use md5::{Digest, Md5};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWriteExt, BufWriter};
 
 use crate::auth::{DriveHttpsConnector, build_authenticator, build_https_client};
 use crate::drive_client::{
@@ -22,6 +24,9 @@ const FILE_FIELDS: &str = "id,name,parents,mimeType,md5Checksum,size,modifiedTim
 const LIST_FIELDS: &str =
     "nextPageToken,files(id,name,parents,mimeType,md5Checksum,size,modifiedTime,trashed)";
 const CHANGES_FIELDS: &str = "nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,parents,mimeType,md5Checksum,size,modifiedTime,trashed))";
+const PARENT_BATCH_SIZE: usize = 25;
+const DOWNLOAD_BUF_SIZE: usize = 256 * 1024;
+const DOWNLOAD_PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Live Google Drive API v3 backend powered by `google-drive3`.
 pub struct GoogleDriveBackend {
@@ -136,46 +141,73 @@ impl DriveBackend for GoogleDriveBackend {
         })
     }
 
-    async fn list_all_files(&self) -> Result<Vec<RemoteFile>, DriveError> {
+    async fn list_all_files(&self, root_id: &str) -> Result<Vec<RemoteFile>, DriveError> {
         let mut all = Vec::new();
-        let mut page_token: Option<String> = None;
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        let mut visited_folders: HashSet<String> = HashSet::new();
+        visited_folders.insert(root_id.to_string());
+
+        let mut queue: VecDeque<String> = VecDeque::new();
+        queue.push_back(root_id.to_string());
+
+        let mut batch_idx: usize = 0;
         let mut page: usize = 0;
 
-        loop {
-            page += 1;
-            let mut call = self
-                .hub
-                .files()
-                .list()
-                .add_scope(Scope::Full)
-                .spaces("drive")
-                .q("trashed = false")
-                .page_size(1000)
-                .supports_all_drives(true)
-                .include_items_from_all_drives(true)
-                .param("fields", LIST_FIELDS);
-
-            if let Some(ref token) = page_token {
-                call = call.page_token(token);
+        while !queue.is_empty() {
+            batch_idx += 1;
+            let mut batch = Vec::with_capacity(PARENT_BATCH_SIZE.min(queue.len()));
+            while batch.len() < PARENT_BATCH_SIZE {
+                let Some(folder_id) = queue.pop_front() else {
+                    break;
+                };
+                batch.push(folder_id);
             }
 
-            let (_, file_list) = call.doit().await.map_err(map_google_error)?;
-            if let Some(files) = file_list.files {
-                for f in files {
-                    if let Some(rf) = api_file_to_remote(f) {
-                        all.push(rf);
+            let query = build_parents_query(&batch);
+            let mut page_token: Option<String> = None;
+
+            loop {
+                page += 1;
+                let mut call = self
+                    .hub
+                    .files()
+                    .list()
+                    .add_scope(Scope::Full)
+                    .spaces("drive")
+                    .q(&query)
+                    .page_size(1000)
+                    .supports_all_drives(true)
+                    .include_items_from_all_drives(true)
+                    .param("fields", LIST_FIELDS);
+
+                if let Some(ref token) = page_token {
+                    call = call.page_token(token);
+                }
+
+                let (_, file_list) = call.doit().await.map_err(map_google_error)?;
+                if let Some(files) = file_list.files {
+                    for f in files {
+                        if let Some(rf) = api_file_to_remote(f) {
+                            if rf.is_folder() && visited_folders.insert(rf.id.clone()) {
+                                queue.push_back(rf.id.clone());
+                            }
+                            if seen_ids.insert(rf.id.clone()) {
+                                all.push(rf);
+                            }
+                        }
                     }
                 }
-            }
-            tracing::info!(
-                page,
-                files_fetched = all.len(),
-                "fetched remote Drive file list page"
-            );
+                tracing::info!(
+                    batch = batch_idx,
+                    page,
+                    files_fetched = all.len(),
+                    "fetched remote Drive inventory page"
+                );
 
-            match file_list.next_page_token {
-                Some(next) if !next.is_empty() => page_token = Some(next),
-                _ => break,
+                match file_list.next_page_token {
+                    Some(next) if !next.is_empty() => page_token = Some(next),
+                    _ => break,
+                }
             }
         }
 
@@ -403,28 +435,60 @@ impl DriveBackend for GoogleDriveBackend {
     }
 }
 
+fn build_parents_query(parent_ids: &[String]) -> String {
+    let mut query = String::with_capacity(parent_ids.len() * 44 + 24);
+    query.push('(');
+    for (idx, id) in parent_ids.iter().enumerate() {
+        if idx > 0 {
+            query.push_str(" or ");
+        }
+        query.push('\'');
+        for ch in id.chars() {
+            if ch == '\'' || ch == '\\' {
+                query.push('\\');
+            }
+            query.push(ch);
+        }
+        query.push_str("' in parents");
+    }
+    query.push_str(") and trashed = false");
+    query
+}
+
 async fn stream_response_to_file(
     resp: DriveResponse,
     dest_path: &Path,
 ) -> Result<String, DriveError> {
     let mut body = resp.into_body();
-    let mut out = tokio::fs::File::create(dest_path)
+    let out = tokio::fs::File::create(dest_path)
         .await
         .map_err(|e| DriveError::Io(format!("failed to create {}: {e}", dest_path.display())))?;
+    let mut writer = BufWriter::with_capacity(DOWNLOAD_BUF_SIZE, out);
     let mut hasher = Md5::new();
+    let mut bytes_written: u64 = 0;
+    let mut last_log = Instant::now();
 
     while let Some(frame_res) = body.frame().await {
         let frame =
             frame_res.map_err(|e| DriveError::Network(format!("stream read error: {e}")))?;
         if let Some(chunk) = frame.data_ref() {
             hasher.update(chunk);
-            out.write_all(chunk).await.map_err(|e| {
+            writer.write_all(chunk).await.map_err(|e| {
                 DriveError::Io(format!("failed to write {}: {e}", dest_path.display()))
             })?;
+            bytes_written += chunk.len() as u64;
+            if last_log.elapsed() >= DOWNLOAD_PROGRESS_INTERVAL {
+                tracing::info!(
+                    written_mib = format!("{:.1}", bytes_written as f64 / (1024.0 * 1024.0)),
+                    "downloading remote file in progress"
+                );
+                last_log = Instant::now();
+            }
         }
     }
 
-    out.flush()
+    writer
+        .flush()
         .await
         .map_err(|e| DriveError::Io(format!("failed to flush {}: {e}", dest_path.display())))?;
     Ok(hex::encode(hasher.finalize()))
@@ -561,6 +625,18 @@ mod tests {
     #[test]
     fn full_scope_matches_auth_drive_scopes() {
         assert_eq!(Scope::Full.as_ref(), crate::auth::DRIVE_SCOPES[0]);
+    }
+
+    #[test]
+    fn build_parents_query_formats_single_and_batched_parents() {
+        assert_eq!(
+            build_parents_query(&["root123".to_string()]),
+            "('root123' in parents) and trashed = false"
+        );
+        assert_eq!(
+            build_parents_query(&["dirA".to_string(), "dir'B".to_string()]),
+            "('dirA' in parents or 'dir\\'B' in parents) and trashed = false"
+        );
     }
 
     #[test]

@@ -131,8 +131,8 @@ impl<B: DriveBackend> DriveBackend for RetryingDriveBackend<B> {
             .await
     }
 
-    async fn list_all_files(&self) -> Result<Vec<RemoteFile>, DriveError> {
-        self.retry_op("list_all_files", || self.inner.list_all_files())
+    async fn list_all_files(&self, root_id: &str) -> Result<Vec<RemoteFile>, DriveError> {
+        self.retry_op("list_all_files", || self.inner.list_all_files(root_id))
             .await
     }
 

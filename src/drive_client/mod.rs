@@ -96,8 +96,8 @@ pub trait DriveBackend: Send + Sync + 'static {
     /// Lists one page of remote changes starting at `page_token`.
     async fn list_changes(&self, page_token: &str) -> Result<ChangePage, DriveError>;
 
-    /// Lists all non-trashed files and folders visible in My Drive.
-    async fn list_all_files(&self) -> Result<Vec<RemoteFile>, DriveError>;
+    /// Lists all non-trashed files and folders reachable under `root_id`.
+    async fn list_all_files(&self, root_id: &str) -> Result<Vec<RemoteFile>, DriveError>;
 
     /// Fetches metadata for a single file by `file_id`.
     async fn get_file(&self, file_id: &str) -> Result<RemoteFile, DriveError>;

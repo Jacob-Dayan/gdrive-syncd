@@ -1,6 +1,6 @@
 //! Deterministic in-memory [`DriveBackend`] mock for offline unit and integration tests.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -461,15 +461,44 @@ impl DriveBackend for MockDriveBackend {
         }
     }
 
-    async fn list_all_files(&self) -> Result<Vec<RemoteFile>, DriveError> {
+    async fn list_all_files(&self, root_id: &str) -> Result<Vec<RemoteFile>, DriveError> {
         let mut st = self.state.write().await;
         Self::pop_injected_error(&mut st)?;
-        let mut files: Vec<RemoteFile> = st
-            .entries
-            .values()
-            .filter(|e| e.meta.id != MOCK_ROOT_ID && !e.meta.trashed)
-            .map(|e| e.meta.clone())
-            .collect();
+
+        let mut children_by_parent: HashMap<&str, Vec<&RemoteFile>> = HashMap::new();
+        for entry in st.entries.values() {
+            if entry.meta.trashed || entry.meta.id == root_id {
+                continue;
+            }
+            for parent in &entry.meta.parents {
+                children_by_parent
+                    .entry(parent.as_str())
+                    .or_default()
+                    .push(&entry.meta);
+            }
+        }
+
+        let mut queue: VecDeque<String> = VecDeque::new();
+        let mut visited_folders: HashSet<String> = HashSet::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        let mut files = Vec::new();
+
+        queue.push_back(root_id.to_string());
+        visited_folders.insert(root_id.to_string());
+
+        while let Some(folder_id) = queue.pop_front() {
+            if let Some(children) = children_by_parent.get(folder_id.as_str()) {
+                for child in children {
+                    if child.is_folder() && visited_folders.insert(child.id.clone()) {
+                        queue.push_back(child.id.clone());
+                    }
+                    if seen_ids.insert(child.id.clone()) {
+                        files.push((*child).clone());
+                    }
+                }
+            }
+        }
+
         files.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(files)
     }
@@ -816,5 +845,23 @@ mod tests {
         // Verify the second queued error is still unconsumed.
         let second_err = mock.get_file("missing").await.unwrap_err();
         assert!(matches!(second_err, DriveError::Auth(_)));
+    }
+
+    #[tokio::test]
+    async fn mock_list_all_files_scopes_to_root_subtree() {
+        let mock = MockDriveBackend::new();
+        let sub = mock
+            .seed_remote_folder(Some("sub-1"), "sub", MOCK_ROOT_ID, 1)
+            .await;
+        mock.seed_remote_file(Some("in-root"), "a.txt", MOCK_ROOT_ID, b"a", 1)
+            .await;
+        mock.seed_remote_file(Some("in-sub"), "b.txt", &sub.id, b"b", 1)
+            .await;
+        mock.seed_remote_file(Some("orphan"), "shared.txt", "unrelated-owner", b"x", 1)
+            .await;
+
+        let listed = mock.list_all_files(MOCK_ROOT_ID).await.unwrap();
+        let ids: Vec<&str> = listed.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, vec!["in-root", "in-sub", "sub-1"]);
     }
 }

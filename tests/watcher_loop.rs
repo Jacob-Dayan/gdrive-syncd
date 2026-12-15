@@ -184,8 +184,8 @@ impl DriveBackend for SlowDownloadBackend {
     async fn list_changes(&self, page_token: &str) -> Result<ChangePage, DriveError> {
         self.inner.list_changes(page_token).await
     }
-    async fn list_all_files(&self) -> Result<Vec<RemoteFile>, DriveError> {
-        self.inner.list_all_files().await
+    async fn list_all_files(&self, root_id: &str) -> Result<Vec<RemoteFile>, DriveError> {
+        self.inner.list_all_files(root_id).await
     }
     async fn get_file(&self, file_id: &str) -> Result<RemoteFile, DriveError> {
         self.inner.get_file(file_id).await

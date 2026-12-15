@@ -187,8 +187,9 @@ impl DriveBackend for MockDriveHandle {
     }
     async fn list_all_files(
         &self,
+        root_id: &str,
     ) -> Result<Vec<gdrive_syncd::drive_client::RemoteFile>, DriveError> {
-        self.0.list_all_files().await
+        self.0.list_all_files(root_id).await
     }
     async fn get_file(
         &self,

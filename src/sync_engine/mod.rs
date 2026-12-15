@@ -110,7 +110,7 @@ impl<B: DriveBackend> SyncEngine<B> {
         tracing::info!(root_id = %root_id, "fetching remote Google Drive inventory");
         // Capture start_page_token BEFORE listing files so no concurrent remote changes are missed.
         let start_token = self.backend.get_start_page_token().await?;
-        let remote_files = self.backend.list_all_files().await?;
+        let remote_files = self.backend.list_all_files(&root_id).await?;
 
         let db_records = self.db.list_all().await?;
         let mut db_by_id: HashMap<String, FileRecord> = db_records
