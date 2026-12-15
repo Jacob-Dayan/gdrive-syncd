@@ -15,11 +15,26 @@ You need:
 The compiled binary uses pure-Rust TLS (`rustls`) and bundled SQLite (`rusqlite`), so it has zero runtime dependencies on system OpenSSL or `libsqlite3`.
 
 ```bash
+# POSIX sh (bash / dash / zsh)
+./scripts/install/install-user.sh
+
+# Fish shell
+./scripts/install/install-user.fish
+
+# PowerShell (pwsh)
+./scripts/install/install-user.ps1
+```
+
+The installer builds `gdrive-syncd` in release mode, installs it to `~/.local/bin/gdrive-syncd` (respecting `XDG_BIN_HOME`), and installs the `systemd --user` service unit (pass `--enable` / `-Enable` to enable and start it right away, or `--no-systemd` to skip the unit).
+
+Or build and install manually:
+
+```bash
 cargo build --release
 install -Dm755 target/release/gdrive-syncd ~/.local/bin/gdrive-syncd
 ```
 
-Make sure `~/.local/bin` is in your `PATH`:
+Make sure `~/.local/bin` is in your `PATH` (if not, the installer prints the exact command for your shell):
 
 ```bash
 echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
@@ -47,7 +62,7 @@ gdrive-syncd auth
 
 1. Copy the printed `https://accounts.google.com/o/oauth2/auth?...` URL into your browser.
 2. Sign in and grant access to Google Drive.
-   > **Note — Unverified App Prompt:** When using the built-in client, Google may show a one-time *"Google hasn't verified this app"* screen because the Drive scope is sensitive. Click **Advanced -> Go to gdrive-syncd** to proceed (or see [Bring Your Own OAuth2 Client](#7-bring-your-own-oauth2-client) below).
+   > **Note — Unverified App Prompt:** When using the built-in client, Google may show a one-time *"Google hasn't verified this app"* screen because the Drive scope is sensitive. Click **Advanced -> Go to gdrive-syncd** to proceed (or see [Bring Your Own OAuth2 Client](#8-bring-your-own-oauth2-client) below).
 3. Your browser redirects back to `http://localhost:<port>` and `gdrive-syncd` prints your account name and email. Your OAuth2 token cache is saved at `~/.local/share/gdrive-syncd/token_cache.json` with `0600` permissions.
 
 ### 4. Start Syncing
@@ -63,12 +78,13 @@ gdrive-syncd daemon
 
 ### 5. Run Automatically in the Background (`systemd --user`)
 
+If you installed via `scripts/install/install-user.*`, the user unit is already installed at `~/.config/systemd/user/gdrive-syncd.service`. Enable and start it with:
+
 ```bash
-mkdir -p ~/.config/systemd/user
-cp contrib/systemd/gdrive-syncd.service ~/.config/systemd/user/gdrive-syncd.service
-systemctl --user daemon-reload
 systemctl --user enable --now gdrive-syncd.service
 ```
+
+*(If you built manually instead of using the installer script, copy `contrib/systemd/gdrive-syncd.service` to `~/.config/systemd/user/gdrive-syncd.service` and run `systemctl --user daemon-reload` first.)*
 
 Check service health and live logs:
 
@@ -129,7 +145,38 @@ gdrive-syncd [GLOBAL OPTIONS] <COMMAND>
 
 ---
 
-### 2. Complete `config.toml` Reference & Tuning
+### 2. System-Wide & Custom Installation
+
+All six installer scripts live under `scripts/install/` (POSIX `sh`, `fish`, and `pwsh`) and support both per-user and system-wide Linux setups.
+
+#### System-Wide Install (Multi-User Hosts)
+
+`install-system.*` compiles the release binary **as your normal user first** (preserving your `rustup`/`cargo` toolchain and avoiding root-owned files in `target/`), then elevates via `sudo` or `doas` only to install the binary and system-wide `systemd --user` unit:
+
+```bash
+# Default: /usr/local/bin/gdrive-syncd + /usr/local/lib/systemd/user/gdrive-syncd.service
+./scripts/install/install-system.sh
+# Also available: ./scripts/install/install-system.fish and ./scripts/install/install-system.ps1
+```
+
+System installer flags (for PowerShell `.ps1`, use PascalCase flags such as `-Prefix`, `-BinDir`, `-SystemdDir`, `-SkipBuild`, `-NoSystemd`, `-Help`):
+- `--prefix <PATH>`: change base prefix (default `/usr/local`, e.g. `--prefix /opt/gdrive-syncd`)
+- `--bin-dir <PATH>`: override binary directory (default `<prefix>/bin`)
+- `--systemd-dir <PATH>`: override system-wide user unit directory (default `<prefix>/lib/systemd/user`)
+- `--skip-build`: install an already-built `target/release/gdrive-syncd`
+- `--no-systemd`: skip installing `gdrive-syncd.service`
+
+Once installed system-wide, each user on the machine runs `gdrive-syncd init`, `gdrive-syncd auth`, and `systemctl --user enable --now gdrive-syncd.service`.
+
+#### Customizing Per-User Installs (`install-user.*`)
+
+- `--bin-dir <PATH>` / `--systemd-dir <PATH>`: install outside defaults (rewrites `ExecStart=` in the installed unit automatically when `--bin-dir` differs from `~/.local/bin`)
+- `--enable`: run `systemctl --user enable --now gdrive-syncd.service` immediately after install
+- `--skip-build` / `--no-systemd`: skip compilation or unit installation
+
+---
+
+### 3. Complete `config.toml` Reference & Tuning
 
 All path fields expand leading `~` automatically (`~` or `~/...`), and XDG environment variables (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`) are honored for defaults.
 
@@ -204,7 +251,7 @@ extra_ignore_patterns = []
 
 ---
 
-### 3. Syncing Only a Specific Google Drive Subfolder
+### 4. Syncing Only a Specific Google Drive Subfolder
 
 To sync a single Drive folder instead of all of My Drive:
 
@@ -220,7 +267,7 @@ Inventory discovery uses a **root-scoped batched BFS** downward from `remote_roo
 
 ---
 
-### 4. Multiple Accounts & Isolated Profiles
+### 5. Multiple Accounts & Isolated Profiles
 
 Each profile only needs its own `--config`, `--sync-dir`, and `--data-dir` (or separate `XDG_CONFIG_HOME` / `XDG_DATA_HOME` directories):
 
@@ -276,7 +323,7 @@ XDG_CONFIG_HOME=/path/to/cfg XDG_DATA_HOME=/path/to/data gdrive-syncd init --syn
 
 ---
 
-### 5. Headless / SSH Server Setup
+### 6. Headless / SSH Server Setup
 
 `gdrive-syncd auth` binds a local loopback HTTP listener (`http://localhost:<port>`) and does not require a browser or X11/Wayland session on the remote host:
 
@@ -298,7 +345,7 @@ XDG_CONFIG_HOME=/path/to/cfg XDG_DATA_HOME=/path/to/data gdrive-syncd init --syn
 
 ---
 
-### 6. Ignore Rules (`.gdriveignore` & `extra_ignore_patterns`)
+### 7. Ignore Rules (`.gdriveignore` & `extra_ignore_patterns`)
 
 `gdrive-syncd` evaluates ignore rules from two places:
 - `<sync_dir>/.gdriveignore` (reloaded dynamically when modified)
@@ -337,7 +384,7 @@ __pycache__/
 
 ---
 
-### 7. Bring Your Own OAuth2 Client
+### 8. Bring Your Own OAuth2 Client
 
 If you want your own Google Drive API quota, or if the embedded client hits Google's unverified-app user cap, you can provide your own Desktop App OAuth2 credentials.
 
@@ -376,7 +423,7 @@ cargo build --release
 
 ---
 
-### 8. Google Workspace Native Documents (`workspace_docs_mode`)
+### 9. Google Workspace Native Documents (`workspace_docs_mode`)
 
 By default (`workspace_docs_mode = "skip"`), Google Docs/Sheets/Slides/Drawings/Forms/Shortcuts are skipped cleanly without crashing or creating broken placeholders.
 
@@ -398,7 +445,7 @@ workspace_docs_mode = "export"
 
 ---
 
-### 9. Conflicts, Duplicate Filenames & Data Safety
+### 10. Conflicts, Duplicate Filenames & Data Safety
 
 - **3-Way Conflict Preservation:** If both the local file and remote file changed independently since the last synced MD5 (`local_md5 != stored_md5 && remote_md5 != stored_md5 && local_md5 != remote_md5`), `gdrive-syncd` renames your local file to:
   ```text
@@ -411,7 +458,7 @@ workspace_docs_mode = "export"
 
 ---
 
-### 10. Automation, Logging & Diagnostics
+### 11. Automation, Logging & Diagnostics
 
 **Machine-readable status (`status --json`)** prints a JSON object with `total_files`, `total_dirs`, `synced`, `pending_upload`, `pending_download`, `conflicts`, `errors`, `start_page_token`, `root_folder_id`, `last_sync_at`, `conflict_paths`, and `error_paths`:
 
@@ -442,7 +489,7 @@ journalctl --user -u gdrive-syncd.service -p warning --since today
 
 ---
 
-### 11. Troubleshooting Cheatsheet
+### 12. Troubleshooting Cheatsheet
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
