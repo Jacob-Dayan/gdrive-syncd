@@ -17,12 +17,23 @@ fn install_crypto_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
+fn should_use_journald(
+    force_journald: bool,
+    has_journal_stream: bool,
+    stderr_is_terminal: bool,
+) -> bool {
+    force_journald || (has_journal_stream && !stderr_is_terminal)
+}
+
 fn init_tracing(log_level: &str, force_journald: bool) {
     let env_filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(log_level));
 
-    let use_journald = force_journald
-        || (std::env::var_os("JOURNAL_STREAM").is_some() && !std::io::stderr().is_terminal());
+    let use_journald = should_use_journald(
+        force_journald,
+        std::env::var_os("JOURNAL_STREAM").is_some(),
+        std::io::stderr().is_terminal(),
+    );
     if use_journald {
         match tracing_journald::layer() {
             Ok(journald_layer) => {
@@ -89,4 +100,17 @@ async fn main() -> Result<()> {
 
     execute_command(cli, cancel).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_use_journald;
+
+    #[test]
+    fn journald_selection_respects_tty_and_explicit_flag() {
+        assert!(should_use_journald(true, false, true));
+        assert!(!should_use_journald(false, true, true));
+        assert!(should_use_journald(false, true, false));
+        assert!(!should_use_journald(false, false, false));
+    }
 }

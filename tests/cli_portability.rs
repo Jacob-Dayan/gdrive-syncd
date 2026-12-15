@@ -145,3 +145,30 @@ fn nonexistent_explicit_credentials_errors_cleanly_without_panic() {
     assert!(!auth_stderr.contains("panicked at"));
     assert!(auth_stderr.contains("credentials file not found"));
 }
+
+#[test]
+fn init_prints_only_single_auth_next_step() {
+    let tmp = TempDir::new().unwrap();
+    let bin = env!("CARGO_BIN_EXE_gdrive-syncd");
+
+    let out = run_clean_env(tmp.path(), &["init"]);
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Next step:"));
+    assert!(stdout.contains(&format!("Run: {bin} auth")));
+    assert!(!stdout.contains("Next steps:"));
+    assert!(!stdout.contains("daemon"));
+
+    let custom_cfg = tmp.path().join("custom/config.toml");
+    let custom_out = run_clean_env(
+        tmp.path(),
+        &["--config", custom_cfg.to_str().unwrap(), "init"],
+    );
+    assert!(custom_out.status.success());
+    let custom_stdout = String::from_utf8_lossy(&custom_out.stdout);
+    assert!(custom_stdout.contains(&format!(
+        "Run: {bin} --config {} auth",
+        custom_cfg.display()
+    )));
+    assert!(!custom_stdout.contains("daemon"));
+}

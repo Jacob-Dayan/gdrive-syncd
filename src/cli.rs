@@ -121,11 +121,7 @@ pub async fn execute_command(cli: Cli, cancel: CancellationToken) -> Result<(), 
             println!("  database:    {}", cfg.db_path.display());
             println!();
             let prog = invoked_program_name();
-            let cfg_flag = match cli.config.as_deref() {
-                Some(cfg_arg) => format!("--config {} ", cfg_arg.display()),
-                None => String::new(),
-            };
-            println!("Next step:\n  Run: {prog} {cfg_flag}auth");
+            println!("{}", format_next_step(&prog, cli.config.as_deref(), "auth"));
             Ok(())
         }
         Command::Auth => {
@@ -142,11 +138,10 @@ pub async fn execute_command(cli: Cli, cancel: CancellationToken) -> Result<(), 
                 about.email_address.as_deref().unwrap_or("no email")
             );
             let prog = invoked_program_name();
-            let cfg_flag = match cli.config.as_deref() {
-                Some(cfg_arg) => format!("--config {} ", cfg_arg.display()),
-                None => String::new(),
-            };
-            println!("\nNext step:\n  Run: {prog} {cfg_flag}daemon");
+            println!(
+                "\n{}",
+                format_next_step(&prog, cli.config.as_deref(), "daemon")
+            );
             Ok(())
         }
         Command::Daemon => {
@@ -298,6 +293,14 @@ async fn run_status_with_hint(
     db.summary().await
 }
 
+fn format_next_step(prog: &str, custom_config: Option<&Path>, next_subcommand: &str) -> String {
+    let cfg_flag = match custom_config {
+        Some(cfg_arg) => format!("--config {} ", cfg_arg.display()),
+        None => String::new(),
+    };
+    format!("Next step:\n  Run: {prog} {cfg_flag}{next_subcommand}")
+}
+
 fn print_human_status(config_path: &Path, summary: &SyncSummary) {
     println!("gdrive-syncd status ({})", config_path.display());
     println!(
@@ -425,5 +428,19 @@ mod tests {
         let summary = run_status(&cfg_path).await.unwrap();
         assert_eq!(summary.total_files, 0);
         assert_eq!(summary.total_dirs, 0);
+    }
+
+    #[test]
+    fn format_next_step_emits_single_step_with_optional_config() {
+        let auth_default = format_next_step("gdrive-syncd", None, "auth");
+        assert_eq!(auth_default, "Next step:\n  Run: gdrive-syncd auth");
+        assert!(!auth_default.contains("daemon"));
+
+        let daemon_custom =
+            format_next_step("gdrive-syncd", Some(Path::new("custom.toml")), "daemon");
+        assert_eq!(
+            daemon_custom,
+            "Next step:\n  Run: gdrive-syncd --config custom.toml daemon"
+        );
     }
 }
