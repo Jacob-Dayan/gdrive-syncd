@@ -28,7 +28,7 @@ async fn setup_daemon_env(
     let cfg = Config {
         sync_dir,
         db_path: db_path.clone(),
-        credentials_path: dir.path().join("creds.json"),
+        credentials_path: None,
         token_cache_path: dir.path().join("tokens.json"),
         debounce_ms,
         in_flight_cooldown_ms: cooldown_ms,

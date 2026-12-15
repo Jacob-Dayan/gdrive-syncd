@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
 use google_drive3::common::Client as HyperClient;
@@ -12,15 +12,44 @@ use google_drive3::hyper_util::client::legacy::Client;
 use google_drive3::hyper_util::client::legacy::connect::HttpConnector;
 use google_drive3::hyper_util::rt::TokioExecutor;
 use google_drive3::yup_oauth2::{
-    self, InstalledFlowAuthenticator, InstalledFlowReturnMethod, authenticator::Authenticator,
-    authenticator_delegate::InstalledFlowDelegate,
+    self, ApplicationSecret, InstalledFlowAuthenticator, InstalledFlowReturnMethod,
+    authenticator::Authenticator, authenticator_delegate::InstalledFlowDelegate,
 };
 
-use crate::config::ensure_private_dir;
+use crate::config::{Config, ensure_private_dir};
 use crate::error::SyncError;
 
 /// Full Google Drive read/write scope required for bidirectional sync.
 pub const DRIVE_SCOPES: &[&str] = &["https://www.googleapis.com/auth/drive"];
+
+/// Default embedded Google Cloud Desktop OAuth2 client ID for out-of-the-box usage.
+pub const DEFAULT_CLIENT_ID: &str =
+    "REDACTED_CLIENT_ID";
+
+/// Default embedded Google Cloud Desktop OAuth2 client secret (public Desktop app secret).
+pub const DEFAULT_CLIENT_SECRET: &str = "REDACTED_CLIENT_SECRET";
+
+/// Google OAuth2 authorization endpoint URI.
+pub const GOOGLE_AUTH_URI: &str = "https://accounts.google.com/o/oauth2/auth";
+
+/// Google OAuth2 token exchange endpoint URI.
+pub const GOOGLE_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
+
+/// Default installed Desktop app loopback redirect URI.
+pub const DEFAULT_REDIRECT_URI: &str = "http://localhost";
+
+/// Origin of the resolved OAuth2 [`ApplicationSecret`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CredentialSource {
+    /// Loaded from an explicit `--credentials` flag or `credentials_path` config entry.
+    ExplicitFile(PathBuf),
+    /// Loaded from the default override path (`~/.config/gdrive-syncd/credentials.json`).
+    DefaultFile(PathBuf),
+    /// Provided at compile time via `GDRIVE_SYNCD_CLIENT_ID` / `GDRIVE_SYNCD_CLIENT_SECRET`.
+    CompileTimeEnv,
+    /// Built-in default Desktop App credentials embedded in the binary.
+    BuiltInDefault,
+}
 
 /// Concrete pure-Rust HTTPS connector type used by `DriveHub` and `yup-oauth2`.
 pub type DriveHttpsConnector = HttpsConnector<HttpConnector>;
@@ -98,19 +127,107 @@ pub fn build_https_client() -> Result<HyperClient<DriveHttpsConnector>, SyncErro
     Ok(Client::builder(TokioExecutor::new()).build(connector))
 }
 
-/// Builds a persistent `InstalledFlowAuthenticator` using `HTTPRedirect` local callback.
-pub async fn build_authenticator(
-    credentials_path: &Path,
-    token_cache_path: &Path,
-) -> Result<Authenticator<DriveHttpsConnector>, SyncError> {
-    if !credentials_path.exists() {
-        return Err(SyncError::Auth(format!(
-            "OAuth2 credentials file not found at {}. Download Desktop App JSON from Google Cloud Console and save it there.",
-            credentials_path.display()
-        )));
+/// Builds the embedded [`ApplicationSecret`], preferring a non-empty compile-time env override
+/// (`GDRIVE_SYNCD_CLIENT_ID` + `GDRIVE_SYNCD_CLIENT_SECRET`) before falling back to the built-in default.
+pub fn embedded_application_secret(
+    env_override: Option<(&str, &str)>,
+) -> (ApplicationSecret, CredentialSource) {
+    if let Some((raw_id, raw_secret)) = env_override {
+        let id = raw_id.trim();
+        let secret = raw_secret.trim();
+        if !id.is_empty() && !secret.is_empty() {
+            return (
+                ApplicationSecret {
+                    client_id: id.to_string(),
+                    client_secret: secret.to_string(),
+                    auth_uri: GOOGLE_AUTH_URI.to_string(),
+                    token_uri: GOOGLE_TOKEN_URI.to_string(),
+                    redirect_uris: vec![DEFAULT_REDIRECT_URI.to_string()],
+                    ..Default::default()
+                },
+                CredentialSource::CompileTimeEnv,
+            );
+        }
     }
 
-    warn_if_credentials_permissive(credentials_path).await;
+    (
+        ApplicationSecret {
+            client_id: DEFAULT_CLIENT_ID.to_string(),
+            client_secret: DEFAULT_CLIENT_SECRET.to_string(),
+            auth_uri: GOOGLE_AUTH_URI.to_string(),
+            token_uri: GOOGLE_TOKEN_URI.to_string(),
+            redirect_uris: vec![DEFAULT_REDIRECT_URI.to_string()],
+            ..Default::default()
+        },
+        CredentialSource::BuiltInDefault,
+    )
+}
+
+/// Resolves the OAuth2 [`ApplicationSecret`] using the documented precedence order:
+/// 1. Explicit `--credentials` / `credentials_path` override (error if missing or malformed)
+/// 2. Default `~/.config/gdrive-syncd/credentials.json` if present on disk (error if malformed)
+/// 3. Compile-time `GDRIVE_SYNCD_CLIENT_ID` / `GDRIVE_SYNCD_CLIENT_SECRET`
+/// 4. Built-in default Desktop App credentials
+pub async fn resolve_application_secret(
+    explicit_credentials_path: Option<&Path>,
+    default_credentials_path: Option<&Path>,
+) -> Result<(ApplicationSecret, CredentialSource), SyncError> {
+    if let Some(path) = explicit_credentials_path {
+        if !path.exists() {
+            return Err(SyncError::Auth(format!(
+                "OAuth2 credentials file not found at {}. Verify --credentials / credentials_path or remove it to use the built-in client.",
+                path.display()
+            )));
+        }
+        warn_if_credentials_permissive(path).await;
+        let secret = yup_oauth2::read_application_secret(path)
+            .await
+            .map_err(|e| {
+                SyncError::Auth(format!(
+                    "failed to parse OAuth2 credentials {}: {e}",
+                    path.display()
+                ))
+            })?;
+        return Ok((secret, CredentialSource::ExplicitFile(path.to_path_buf())));
+    }
+
+    if let Some(default_path) = default_credentials_path
+        && default_path.exists()
+    {
+        warn_if_credentials_permissive(default_path).await;
+        let secret = yup_oauth2::read_application_secret(default_path)
+            .await
+            .map_err(|e| {
+                SyncError::Auth(format!(
+                    "failed to parse OAuth2 credentials {}: {e}",
+                    default_path.display()
+                ))
+            })?;
+        return Ok((
+            secret,
+            CredentialSource::DefaultFile(default_path.to_path_buf()),
+        ));
+    }
+
+    let compile_env = match (
+        option_env!("GDRIVE_SYNCD_CLIENT_ID"),
+        option_env!("GDRIVE_SYNCD_CLIENT_SECRET"),
+    ) {
+        (Some(id), Some(secret)) => Some((id, secret)),
+        _ => None,
+    };
+    Ok(embedded_application_secret(compile_env))
+}
+
+/// Builds a persistent `InstalledFlowAuthenticator` using `HTTPRedirect` local callback.
+pub async fn build_authenticator(
+    credentials_path: Option<&Path>,
+    token_cache_path: &Path,
+) -> Result<Authenticator<DriveHttpsConnector>, SyncError> {
+    let default_creds = Config::default_credentials_path();
+    let (secret, source) =
+        resolve_application_secret(credentials_path, Some(default_creds.as_path())).await?;
+    tracing::debug!(?source, "resolved OAuth2 application secret");
 
     if let Some(parent) = token_cache_path.parent()
         && !parent.as_os_str().is_empty()
@@ -122,15 +239,6 @@ pub async fn build_authenticator(
     }
 
     restrict_token_permissions(token_cache_path).await;
-
-    let secret = yup_oauth2::read_application_secret(credentials_path)
-        .await
-        .map_err(|e| {
-            SyncError::Auth(format!(
-                "failed to parse OAuth2 credentials {}: {e}",
-                credentials_path.display()
-            ))
-        })?;
 
     let auth = InstalledFlowAuthenticator::builder(secret, InstalledFlowReturnMethod::HTTPRedirect)
         .flow_delegate(Box::new(ConsoleFlowDelegate))
@@ -144,7 +252,7 @@ pub async fn build_authenticator(
 
 /// Runs interactive browser OAuth2 consent (or refreshes cached token) and secures token cache with `0600`.
 pub async fn authenticate_interactive(
-    credentials_path: &Path,
+    credentials_path: Option<&Path>,
     token_cache_path: &Path,
 ) -> Result<Authenticator<DriveHttpsConnector>, SyncError> {
     let auth = build_authenticator(credentials_path, token_cache_path).await?;
@@ -201,6 +309,21 @@ pub async fn restrict_token_permissions(token_cache_path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::TempDir;
+
+    fn sample_credentials_json(client_id: &str, client_secret: &str) -> String {
+        format!(
+            r#"{{
+  "installed": {{
+    "client_id": "{client_id}",
+    "client_secret": "{client_secret}",
+    "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+    "token_uri": "https://oauth2.googleapis.com/token",
+    "redirect_uris": ["http://localhost"]
+  }}
+}}"#
+        )
+    }
 
     #[test]
     fn extracts_port_from_encoded_and_plain_redirect_uri() {
@@ -212,5 +335,123 @@ mod tests {
 
         let missing = "https://accounts.google.com/o/oauth2/v2/auth?client_id=abc";
         assert_eq!(extract_redirect_port(missing), None);
+    }
+
+    #[tokio::test]
+    async fn resolve_uses_builtin_default_when_no_files_present() {
+        let dir = TempDir::new().unwrap();
+        let missing_default = dir.path().join("credentials.json");
+
+        let (secret, source) = resolve_application_secret(None, Some(&missing_default))
+            .await
+            .unwrap();
+
+        if option_env!("GDRIVE_SYNCD_CLIENT_ID").is_none()
+            || option_env!("GDRIVE_SYNCD_CLIENT_SECRET").is_none()
+        {
+            assert_eq!(source, CredentialSource::BuiltInDefault);
+            assert_eq!(secret.client_id, DEFAULT_CLIENT_ID);
+            assert_eq!(secret.client_secret, DEFAULT_CLIENT_SECRET);
+            assert_eq!(secret.auth_uri, GOOGLE_AUTH_URI);
+            assert_eq!(secret.token_uri, GOOGLE_TOKEN_URI);
+            assert_eq!(secret.redirect_uris, vec![DEFAULT_REDIRECT_URI.to_string()]);
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_uses_default_file_when_present_on_disk() {
+        let dir = TempDir::new().unwrap();
+        let default_file = dir.path().join("credentials.json");
+        tokio::fs::write(
+            &default_file,
+            sample_credentials_json("default-file-id", "default-file-secret"),
+        )
+        .await
+        .unwrap();
+
+        let (secret, source) = resolve_application_secret(None, Some(&default_file))
+            .await
+            .unwrap();
+
+        assert_eq!(source, CredentialSource::DefaultFile(default_file));
+        assert_eq!(secret.client_id, "default-file-id");
+        assert_eq!(secret.client_secret, "default-file-secret");
+    }
+
+    #[tokio::test]
+    async fn resolve_explicit_file_overrides_default_file() {
+        let dir = TempDir::new().unwrap();
+        let default_file = dir.path().join("default_creds.json");
+        let explicit_file = dir.path().join("explicit_creds.json");
+        tokio::fs::write(
+            &default_file,
+            sample_credentials_json("default-id", "default-secret"),
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(
+            &explicit_file,
+            sample_credentials_json("explicit-id", "explicit-secret"),
+        )
+        .await
+        .unwrap();
+
+        let (secret, source) =
+            resolve_application_secret(Some(&explicit_file), Some(&default_file))
+                .await
+                .unwrap();
+
+        assert_eq!(source, CredentialSource::ExplicitFile(explicit_file));
+        assert_eq!(secret.client_id, "explicit-id");
+        assert_eq!(secret.client_secret, "explicit-secret");
+    }
+
+    #[tokio::test]
+    async fn resolve_errors_when_explicit_file_missing() {
+        let dir = TempDir::new().unwrap();
+        let default_file = dir.path().join("default_creds.json");
+        let missing_explicit = dir.path().join("missing.json");
+        tokio::fs::write(
+            &default_file,
+            sample_credentials_json("default-id", "default-secret"),
+        )
+        .await
+        .unwrap();
+
+        let err = resolve_application_secret(Some(&missing_explicit), Some(&default_file))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SyncError::Auth(_)));
+    }
+
+    #[tokio::test]
+    async fn resolve_errors_when_existing_file_malformed() {
+        let dir = TempDir::new().unwrap();
+        let bad_file = dir.path().join("bad.json");
+        tokio::fs::write(&bad_file, "{ not valid json }")
+            .await
+            .unwrap();
+
+        let err_default = resolve_application_secret(None, Some(&bad_file))
+            .await
+            .unwrap_err();
+        assert!(matches!(err_default, SyncError::Auth(_)));
+
+        let err_explicit = resolve_application_secret(Some(&bad_file), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err_explicit, SyncError::Auth(_)));
+    }
+
+    #[test]
+    fn embedded_secret_prefers_compile_time_env_override() {
+        let (secret, source) = embedded_application_secret(Some(("env-id", "env-secret")));
+        assert_eq!(source, CredentialSource::CompileTimeEnv);
+        assert_eq!(secret.client_id, "env-id");
+        assert_eq!(secret.client_secret, "env-secret");
+
+        let (fallback, fallback_source) = embedded_application_secret(Some(("", "ignored")));
+        assert_eq!(fallback_source, CredentialSource::BuiltInDefault);
+        assert_eq!(fallback.client_id, DEFAULT_CLIENT_ID);
     }
 }

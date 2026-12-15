@@ -31,7 +31,7 @@ pub struct GoogleDriveBackend {
 impl GoogleDriveBackend {
     /// Constructs a [`GoogleDriveBackend`] using OAuth2 credentials and cached tokens.
     pub async fn connect(
-        credentials_path: &Path,
+        credentials_path: Option<&Path>,
         token_cache_path: &Path,
     ) -> Result<Self, SyncError> {
         let auth = build_authenticator(credentials_path, token_cache_path).await?;

@@ -35,31 +35,9 @@ Ensure `~/.local/bin` is on your `PATH`.
 
 ---
 
-## Google Cloud Console `Desktop App` OAuth2 Setup
-
-Because `gdrive-syncd` runs locally on your machine, you provide your own OAuth2 Desktop App client credentials from Google Cloud Console:
-
-1. Open the [Google Cloud Console](https://console.cloud.google.com/) and create a new project (e.g., `gdrive-syncd-personal`).
-2. Navigate to **APIs & Services -> Library**, search for **Google Drive API**, and click **Enable**.
-3. Navigate to **Google Auth Platform -> Branding / OAuth consent screen**:
-   - Choose **External** user type (unless using Google Workspace internal-only).
-   - Fill in the App name (e.g., `gdrive-syncd`), user support email, and developer contact email.
-   - Under **Data Access / Scopes**, add `https://www.googleapis.com/auth/drive`.
-4. **IMPORTANT — Prevent 7-Day Token Expiration:**
-   > **Warning:** Apps left in **Testing** publishing status issue OAuth2 refresh tokens that **expire after 7 days**, forcing weekly re-authentication.
-   >
-   > Go to **Google Auth Platform -> Audience** (or **OAuth consent screen -> Publishing status**) and click **Publish App** to switch the status from **Testing** to **In Production**. (For personal single-user use, you can click through Google's "Unverified app -> Advanced -> Go to ..." warning once during `gdrive-syncd auth`; your refresh token will remain long-lived.)
-5. Navigate to **APIs & Services -> Credentials -> Create Credentials -> OAuth client ID**:
-   - Set **Application type** to **Desktop app**.
-   - Name it (e.g., `gdrive-syncd-linux`) and click **Create**.
-   - Download the client JSON file and save it as `~/.config/gdrive-syncd/credentials.json` (or pass `--credentials <PATH>` to `gdrive-syncd init`), then restrict permissions:
-     ```bash
-     chmod 600 ~/.config/gdrive-syncd/credentials.json
-     ```
-
----
-
 ## Quick Start & CLI Usage
+
+`gdrive-syncd` ships with an embedded Google Drive Desktop OAuth2 client so you can initialize and authenticate immediately without setting up a Google Cloud project:
 
 ### 1. Initialize Configuration
 
@@ -69,7 +47,6 @@ gdrive-syncd init
 
 Optional flags:
 - `--sync-dir <PATH>`: custom local sync folder (default `~/GoogleDrive`)
-- `--credentials <PATH>`: custom `credentials.json` path (default `~/.config/gdrive-syncd/credentials.json`)
 - `--data-dir <PATH>`: custom directory for `state.db` and `token_cache.json` (default `~/.local/share/gdrive-syncd`)
 - `--force`: overwrite an existing `config.toml`
 
@@ -80,6 +57,8 @@ gdrive-syncd auth
 ```
 
 This prints the Google OAuth2 consent URL, listens on a local `HTTPRedirect` callback port, caches the refresh token at `~/.local/share/gdrive-syncd/token_cache.json` with `0600` permissions, and verifies access via `about.get`.
+
+> **Unverified App Consent Prompt:** Because the built-in client requests the sensitive Google Drive scope (`https://www.googleapis.com/auth/drive`), external users authenticating against the default client may see Google's one-time *"Google hasn't verified this app"* screen due to Google's 100-user unverified sensitive-scope cap. Click **Advanced -> Go to gdrive-syncd** to proceed (or bring your own OAuth client below).
 
 > **Headless / SSH Machines:** If the machine has no local browser, `gdrive-syncd auth` prints the bound callback port along with an SSH tunnel command (`ssh -L <port>:127.0.0.1:<port> <user>@<host>`). Run that tunnel from your local workstation and open the printed URL in your local browser.
 
@@ -102,8 +81,43 @@ gdrive-syncd resync --full
 
 Global flags:
 - `--config <PATH>`: use a custom `config.toml`
+- `--credentials <PATH>`: override the OAuth2 client with a custom `credentials.json` file
 - `--log-level <LEVEL>`: `trace`, `debug`, `info` (default), `warn`, `error`
 - `--journald`: emit logs directly to systemd journald (auto-enabled when `JOURNAL_STREAM` is set)
+
+---
+
+## Optional: Bring Your Own OAuth Client (Custom Quota)
+
+If you hit the 100-user unverified cap on the default client or want dedicated API quota, you can supply your own Google Cloud Console Desktop App credentials.
+
+### Credential Resolution Precedence
+
+`gdrive-syncd` resolves the OAuth2 client in this order:
+1. Explicit `--credentials <PATH>` CLI flag or `credentials_path` in `config.toml` (errors if missing or malformed)
+2. `~/.config/gdrive-syncd/credentials.json` if present on disk (errors if malformed)
+3. Compile-time `GDRIVE_SYNCD_CLIENT_ID` and `GDRIVE_SYNCD_CLIENT_SECRET` environment variables (if both are set during `cargo build`)
+4. Built-in default Desktop App OAuth2 client
+
+### Creating Your Own `credentials.json`
+
+1. Open the [Google Cloud Console](https://console.cloud.google.com/) and create a new project (e.g., `gdrive-syncd-personal`).
+2. Navigate to **APIs & Services -> Library**, search for **Google Drive API**, and click **Enable**.
+3. Navigate to **Google Auth Platform -> Branding / OAuth consent screen**:
+   - Choose **External** user type (unless using Google Workspace internal-only).
+   - Fill in the App name (e.g., `gdrive-syncd`), user support email, and developer contact email.
+   - Under **Data Access / Scopes**, add `https://www.googleapis.com/auth/drive`.
+4. **IMPORTANT — Prevent 7-Day Token Expiration:**
+   > **Warning:** Apps left in **Testing** publishing status issue OAuth2 refresh tokens that **expire after 7 days**, forcing weekly re-authentication.
+   >
+   > Go to **Google Auth Platform -> Audience** (or **OAuth consent screen -> Publishing status**) and click **Publish App** to switch the status from **Testing** to **In Production**. (For personal single-user use, you can click through Google's "Unverified app -> Advanced -> Go to ..." warning once during `gdrive-syncd auth`; your refresh token will remain long-lived.)
+5. Navigate to **APIs & Services -> Credentials -> Create Credentials -> OAuth client ID**:
+   - Set **Application type** to **Desktop app**.
+   - Name it (e.g., `gdrive-syncd-linux`) and click **Create**.
+   - Download the client JSON file and save it as `~/.config/gdrive-syncd/credentials.json` (or pass `--credentials <PATH>`), then restrict permissions:
+     ```bash
+     chmod 600 ~/.config/gdrive-syncd/credentials.json
+     ```
 
 ---
 
@@ -113,7 +127,7 @@ Global flags:
 | --- | --- | --- |
 | `sync_dir` | `~/GoogleDrive` | Local directory synced with Drive |
 | `remote_root_id` | `"root"` | Drive folder ID (`"root"` for My Drive) |
-| `credentials_path` | `~/.config/gdrive-syncd/credentials.json` | Google OAuth2 Desktop App JSON |
+| `credentials_path` | unset (optional) | Optional override path to Google OAuth2 Desktop App JSON |
 | `token_cache_path` | `~/.local/share/gdrive-syncd/token_cache.json` | Persisted OAuth2 token cache |
 | `db_path` | `~/.local/share/gdrive-syncd/state.db` | SQLite WAL state database |
 | `debounce_ms` | `500` | `inotify` debounce window in ms |

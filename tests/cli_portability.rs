@@ -118,3 +118,30 @@ fn missing_config_returns_clean_error_without_panic() {
         "expected custom --config init prompt, got: {custom_stderr}"
     );
 }
+
+#[test]
+fn nonexistent_explicit_credentials_errors_cleanly_without_panic() {
+    let tmp = TempDir::new().unwrap();
+    let missing_creds = tmp.path().join("nonexistent_creds.json");
+
+    let init_out = run_clean_env(
+        tmp.path(),
+        &["init", "--credentials", missing_creds.to_str().unwrap()],
+    );
+    assert!(!init_out.status.success());
+    let init_stderr = String::from_utf8_lossy(&init_out.stderr);
+    assert!(!init_stderr.contains("panicked at"));
+    assert!(init_stderr.contains("credentials file not found"));
+
+    // Default init without --credentials succeeds cleanly, and auth with explicit missing
+    // --credentials fails cleanly without panicking.
+    assert!(run_clean_env(tmp.path(), &["init"]).status.success());
+    let auth_out = run_clean_env(
+        tmp.path(),
+        &["auth", "--credentials", missing_creds.to_str().unwrap()],
+    );
+    assert!(!auth_out.status.success());
+    let auth_stderr = String::from_utf8_lossy(&auth_out.stderr);
+    assert!(!auth_stderr.contains("panicked at"));
+    assert!(auth_stderr.contains("credentials file not found"));
+}

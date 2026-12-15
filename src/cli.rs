@@ -32,6 +32,10 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
 
+    /// Optional path to a custom OAuth2 Desktop App credentials.json override.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub credentials: Option<PathBuf>,
+
     /// Log level filter (e.g. trace, debug, info, warn, error).
     #[arg(long, global = true, default_value = "info", value_name = "LEVEL")]
     pub log_level: String,
@@ -53,10 +57,6 @@ pub enum Command {
         /// Local directory to synchronize with Google Drive.
         #[arg(long, value_name = "PATH")]
         sync_dir: Option<PathBuf>,
-
-        /// Path to OAuth2 Desktop App credentials.json.
-        #[arg(long, value_name = "PATH")]
-        credentials: Option<PathBuf>,
 
         /// Directory for state database and token cache (defaults to ~/.local/share/gdrive-syncd).
         #[arg(long, value_name = "PATH")]
@@ -98,38 +98,45 @@ pub fn resolve_config_path(cli_config: Option<&Path>) -> PathBuf {
 /// Executes a parsed [`Cli`] command with the provided cancellation token.
 pub async fn execute_command(cli: Cli, cancel: CancellationToken) -> Result<(), SyncError> {
     let config_path = resolve_config_path(cli.config.as_deref());
+    let cli_creds = cli.credentials.as_deref().map(expand_tilde);
 
     match cli.command {
         Command::Init {
             sync_dir,
-            credentials,
             data_dir,
             force,
         } => {
-            let cfg = run_init(&config_path, sync_dir, credentials, data_dir, force).await?;
+            let cfg = run_init(&config_path, sync_dir, cli_creds, data_dir, force).await?;
             println!("Initialized gdrive-syncd configuration:");
             println!("  config:      {}", config_path.display());
             println!("  sync_dir:    {}", cfg.sync_dir.display());
-            println!("  credentials: {}", cfg.credentials_path.display());
+            match &cfg.credentials_path {
+                Some(path) => println!("  credentials: {}", path.display()),
+                None => println!(
+                    "  credentials: built-in default (override with --credentials or {})",
+                    Config::default_credentials_path().display()
+                ),
+            }
             println!("  token_cache: {}", cfg.token_cache_path.display());
             println!("  database:    {}", cfg.db_path.display());
             println!();
             let prog = invoked_program_name();
-            let auth_cmd = match cli.config.as_deref() {
-                Some(cfg_arg) => format!("{prog} --config {} auth", cfg_arg.display()),
-                None => format!("{prog} auth"),
+            let cfg_flag = match cli.config.as_deref() {
+                Some(cfg_arg) => format!("--config {} ", cfg_arg.display()),
+                None => String::new(),
             };
             println!(
-                "Next steps:\n  1. Save your Google Cloud OAuth2 Desktop App JSON to {}\n  2. Run: {auth_cmd}",
-                cfg.credentials_path.display()
+                "Next steps:\n  1. Run: {prog} {cfg_flag}auth\n  2. Run: {prog} {cfg_flag}daemon"
             );
             Ok(())
         }
         Command::Auth => {
             let cfg = Config::load_with_cli_hint(&config_path, cli.config.as_deref())?;
-            authenticate_interactive(&cfg.credentials_path, &cfg.token_cache_path).await?;
+            let effective_creds = cli_creds.or_else(|| cfg.credentials_path.clone());
+            authenticate_interactive(effective_creds.as_deref(), &cfg.token_cache_path).await?;
             let backend =
-                GoogleDriveBackend::connect(&cfg.credentials_path, &cfg.token_cache_path).await?;
+                GoogleDriveBackend::connect(effective_creds.as_deref(), &cfg.token_cache_path)
+                    .await?;
             let about = backend.about().await?;
             println!(
                 "Authenticated Google Drive account: {} ({})",
@@ -140,9 +147,11 @@ pub async fn execute_command(cli: Cli, cancel: CancellationToken) -> Result<(), 
         }
         Command::Daemon => {
             let cfg = Config::load_with_cli_hint(&config_path, cli.config.as_deref())?;
+            let effective_creds = cli_creds.or_else(|| cfg.credentials_path.clone());
             let db = StateStore::open(&cfg.db_path).await?;
             let raw_backend =
-                GoogleDriveBackend::connect(&cfg.credentials_path, &cfg.token_cache_path).await?;
+                GoogleDriveBackend::connect(effective_creds.as_deref(), &cfg.token_cache_path)
+                    .await?;
             let retrying = Arc::new(RetryingDriveBackend::new(
                 raw_backend,
                 cfg.max_retries,
@@ -166,13 +175,15 @@ pub async fn execute_command(cli: Cli, cancel: CancellationToken) -> Result<(), 
         }
         Command::Resync { full } => {
             let cfg = Config::load_with_cli_hint(&config_path, cli.config.as_deref())?;
+            let effective_creds = cli_creds.or_else(|| cfg.credentials_path.clone());
             let db = StateStore::open(&cfg.db_path).await?;
             if full {
                 db.delete_meta("start_page_token").await?;
                 tracing::info!("cleared start_page_token for full resync");
             }
             let raw_backend =
-                GoogleDriveBackend::connect(&cfg.credentials_path, &cfg.token_cache_path).await?;
+                GoogleDriveBackend::connect(effective_creds.as_deref(), &cfg.token_cache_path)
+                    .await?;
             let retrying = Arc::new(RetryingDriveBackend::new(
                 raw_backend,
                 cfg.max_retries,
@@ -209,7 +220,14 @@ pub async fn run_init(
         cfg.sync_dir = expand_tilde(&dir);
     }
     if let Some(creds) = credentials {
-        cfg.credentials_path = expand_tilde(&creds);
+        let expanded = expand_tilde(&creds);
+        if !expanded.exists() {
+            return Err(SyncError::Config(format!(
+                "specified OAuth2 credentials file not found at {}",
+                expanded.display()
+            )));
+        }
+        cfg.credentials_path = Some(expanded);
     }
     if let Some(data) = data_dir {
         let expanded = expand_tilde(&data);
@@ -222,7 +240,8 @@ pub async fn run_init(
     let sync_dir_to_create = cfg.sync_dir.clone();
     let creds_parent = cfg
         .credentials_path
-        .parent()
+        .as_deref()
+        .and_then(|p| p.parent())
         .filter(|p| !p.as_os_str().is_empty())
         .map(Path::to_path_buf);
     let token_parent = cfg
@@ -351,13 +370,13 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let cfg_path = tmp.path().join("config/config.toml");
         let sync_dir = tmp.path().join("drive");
-        let creds_path = tmp.path().join("config/credentials.json");
         let data_dir = tmp.path().join("data");
 
+        // Default init succeeds without any credentials.json file on disk.
         let cfg = run_init(
             &cfg_path,
             Some(sync_dir.clone()),
-            Some(creds_path.clone()),
+            None,
             Some(data_dir.clone()),
             false,
         )
@@ -368,6 +387,7 @@ mod tests {
         assert!(sync_dir.is_dir());
         assert!(sync_dir.join(GDRIVEIGNORE_FILENAME).is_file());
         assert_eq!(cfg.sync_dir, sync_dir);
+        assert_eq!(cfg.credentials_path, None);
         assert_eq!(cfg.db_path, data_dir.join("state.db"));
         assert_eq!(cfg.token_cache_path, data_dir.join("token_cache.json"));
 
@@ -375,10 +395,24 @@ mod tests {
         assert!(
             run_init(
                 &cfg_path,
-                Some(sync_dir),
-                Some(creds_path),
-                Some(data_dir),
+                Some(sync_dir.clone()),
+                None,
+                Some(data_dir.clone()),
                 false,
+            )
+            .await
+            .is_err()
+        );
+
+        // Explicit --credentials pointing to a missing file must fail cleanly.
+        let missing_creds = tmp.path().join("missing_creds.json");
+        assert!(
+            run_init(
+                &cfg_path,
+                Some(sync_dir),
+                Some(missing_creds),
+                Some(data_dir),
+                true,
             )
             .await
             .is_err()

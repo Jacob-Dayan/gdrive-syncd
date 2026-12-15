@@ -27,8 +27,9 @@ pub struct Config {
     /// Remote Drive folder ID to sync (`"root"` for My Drive root).
     pub remote_root_id: String,
 
-    /// Path to OAuth2 `credentials.json` downloaded from Google Cloud Console.
-    pub credentials_path: PathBuf,
+    /// Optional path to a custom OAuth2 `credentials.json` override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credentials_path: Option<PathBuf>,
 
     /// Path to persisted OAuth2 token cache JSON.
     pub token_cache_path: PathBuf,
@@ -70,9 +71,6 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         let home_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        let config_dir = dirs::config_dir()
-            .unwrap_or_else(|| home_dir.join(".config"))
-            .join("gdrive-syncd");
         let data_dir = dirs::data_local_dir()
             .unwrap_or_else(|| home_dir.join(".local/share"))
             .join("gdrive-syncd");
@@ -80,7 +78,7 @@ impl Default for Config {
         Self {
             sync_dir: home_dir.join("GoogleDrive"),
             remote_root_id: "root".to_string(),
-            credentials_path: config_dir.join("credentials.json"),
+            credentials_path: None,
             token_cache_path: data_dir.join("token_cache.json"),
             db_path: data_dir.join("state.db"),
             debounce_ms: 500,
@@ -98,16 +96,25 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Returns the default configuration file path (`~/.config/gdrive-syncd/config.toml`).
-    pub fn default_config_path() -> PathBuf {
-        let config_dir = dirs::config_dir()
+    /// Returns the default configuration directory (`~/.config/gdrive-syncd`).
+    pub fn default_config_dir() -> PathBuf {
+        dirs::config_dir()
             .unwrap_or_else(|| {
                 dirs::home_dir()
                     .unwrap_or_else(|| PathBuf::from("."))
                     .join(".config")
             })
-            .join("gdrive-syncd");
-        config_dir.join("config.toml")
+            .join("gdrive-syncd")
+    }
+
+    /// Returns the default configuration file path (`~/.config/gdrive-syncd/config.toml`).
+    pub fn default_config_path() -> PathBuf {
+        Self::default_config_dir().join("config.toml")
+    }
+
+    /// Returns the default optional override path (`~/.config/gdrive-syncd/credentials.json`).
+    pub fn default_credentials_path() -> PathBuf {
+        Self::default_config_dir().join("credentials.json")
     }
 
     /// Loads and validates a TOML configuration file from `path`.
@@ -177,7 +184,7 @@ impl Config {
     /// Expands leading `~/` on configured filesystem paths.
     pub fn expand_paths(&mut self) {
         self.sync_dir = expand_tilde(&self.sync_dir);
-        self.credentials_path = expand_tilde(&self.credentials_path);
+        self.credentials_path = self.credentials_path.as_deref().map(expand_tilde);
         self.token_cache_path = expand_tilde(&self.token_cache_path);
         self.db_path = expand_tilde(&self.db_path);
     }
@@ -279,7 +286,7 @@ mod tests {
         let cfg_path = dir.path().join("nested/config.toml");
         let cfg = Config {
             sync_dir: dir.path().join("drive"),
-            credentials_path: dir.path().join("creds.json"),
+            credentials_path: Some(dir.path().join("creds.json")),
             token_cache_path: dir.path().join("tokens.json"),
             db_path: dir.path().join("state.db"),
             workspace_docs_mode: WorkspaceDocsMode::Export,
@@ -351,7 +358,7 @@ mod tests {
         std::env::set_current_dir(dir.path()).unwrap();
         let cfg = Config {
             sync_dir: dir.path().join("drive"),
-            credentials_path: dir.path().join("creds.json"),
+            credentials_path: None,
             token_cache_path: dir.path().join("tokens.json"),
             db_path: dir.path().join("state.db"),
             ..Config::default()

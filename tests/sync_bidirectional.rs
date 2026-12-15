@@ -26,7 +26,7 @@ async fn setup_test_env(
     let cfg = Config {
         sync_dir,
         db_path: db_path.clone(),
-        credentials_path: dir.path().join("creds.json"),
+        credentials_path: None,
         token_cache_path: dir.path().join("tokens.json"),
         trash_on_delete,
         resumable_upload_threshold_bytes: resumable_threshold,

@@ -23,7 +23,7 @@ async fn setup_conflict_env() -> (
     let cfg = Config {
         sync_dir,
         db_path: db_path.clone(),
-        credentials_path: dir.path().join("creds.json"),
+        credentials_path: None,
         token_cache_path: dir.path().join("tokens.json"),
         debounce_ms: 10,
         in_flight_cooldown_ms: 30,

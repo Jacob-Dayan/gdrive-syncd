@@ -25,7 +25,7 @@ async fn setup_mode_env(
     let cfg = Config {
         sync_dir,
         db_path: db_path.clone(),
-        credentials_path: dir.path().join("creds.json"),
+        credentials_path: None,
         token_cache_path: dir.path().join("tokens.json"),
         workspace_docs_mode: workspace_mode,
         debounce_ms: 100,

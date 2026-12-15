@@ -22,7 +22,7 @@ async fn retrying_backend_recovers_from_429_and_5xx_during_sync() {
     let cfg = Config {
         sync_dir: sync_dir.clone(),
         db_path: db_path.clone(),
-        credentials_path: dir.path().join("creds.json"),
+        credentials_path: None,
         token_cache_path: dir.path().join("tokens.json"),
         debounce_ms: 100,
         in_flight_cooldown_ms: 300,
@@ -81,7 +81,7 @@ async fn non_retryable_errors_fail_immediately() {
     let cfg = Config {
         sync_dir,
         db_path: db_path.clone(),
-        credentials_path: dir.path().join("creds.json"),
+        credentials_path: None,
         token_cache_path: dir.path().join("tokens.json"),
         debounce_ms: 100,
         in_flight_cooldown_ms: 300,
@@ -122,7 +122,7 @@ async fn full_resync_after_clearing_page_token_reconciles_safely() {
     let cfg = Config {
         sync_dir: sync_dir.clone(),
         db_path: db_path.clone(),
-        credentials_path: dir.path().join("creds.json"),
+        credentials_path: None,
         token_cache_path: dir.path().join("tokens.json"),
         debounce_ms: 100,
         in_flight_cooldown_ms: 300,
