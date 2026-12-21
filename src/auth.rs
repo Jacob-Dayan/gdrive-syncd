@@ -116,8 +116,14 @@ fn extract_redirect_port(auth_url: &str) -> Option<u16> {
 
 /// Builds a pure-Rust `hyper` + `rustls` HTTPS client compatible with `google-drive3`.
 pub fn build_https_client() -> Result<HyperClient<DriveHttpsConnector>, SyncError> {
+    let provider = if let Some(installed) = rustls::crypto::CryptoProvider::get_default() {
+        installed.clone()
+    } else {
+        #[allow(deprecated)]
+        std::sync::Arc::new(rustls::crypto::ring::default_provider())
+    };
     let connector = HttpsConnectorBuilder::new()
-        .with_native_roots()
+        .with_provider_and_native_roots(provider)
         .map_err(|e| SyncError::Auth(format!("failed to load native TLS root certificates: {e}")))?
         .https_or_http()
         .enable_http1()
