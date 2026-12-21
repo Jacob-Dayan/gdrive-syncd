@@ -82,7 +82,7 @@ If you installed via `scripts/install/install-user.*`, the user unit is already 
 
 ```bash
 # POSIX sh (also available: enable-user.fish, enable-user.ps1)
-./scripts/enable/enable-user.sh
+./scripts/systemd/enable-user.sh
 
 # Or directly with systemctl:
 systemctl --user enable --now gdrive-syncd.service
@@ -170,12 +170,12 @@ System installer flags (for PowerShell `.ps1`, use PascalCase flags such as `-Pr
 - `--skip-build`: install an already-built `target/release/gdrive-syncd`
 - `--no-systemd`: skip installing `gdrive-syncd.service`
 
-Once installed system-wide, each user on the machine runs `gdrive-syncd init`, `gdrive-syncd auth`, and enables the service via `./scripts/enable/enable-user.sh` (or `systemctl --user enable --now gdrive-syncd.service`).
+Once installed system-wide, each user on the machine runs `gdrive-syncd init`, `gdrive-syncd auth`, and enables the service via `./scripts/systemd/enable-user.sh` (or `systemctl --user enable --now gdrive-syncd.service`).
 
 To enable the unit **globally for all users on future logins**, run:
 
 ```bash
-./scripts/enable/enable-system.sh      # also .fish and .ps1
+./scripts/systemd/enable-system.sh      # also .fish and .ps1
 # Optional: --linger-user <USER> to start at boot / keep running after logout
 ```
 
