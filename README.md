@@ -35,6 +35,8 @@ Choose the installer matching your scope and shell (`install-user.*` or `install
 
 Equivalent `.fish` and `.ps1` scripts are available in `scripts/install/`. Run any installer with `--help` (`-Help` for `.ps1`) for custom prefixes, `--skip-build`, `--no-systemd`, or `--enable`.
 
+To remove `gdrive-syncd` or clear config/state data (without deleting synced files), use `scripts/uninstall/uninstall-{user,system}.{sh,fish,ps1}` and `scripts/clean/clean-{user,system}.{sh,fish,ps1}`.
+
 ### Manual Build
 
 ```bash

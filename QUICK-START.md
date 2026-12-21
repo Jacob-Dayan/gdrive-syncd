@@ -185,6 +185,20 @@ To enable the unit **globally for all users on future logins**, run:
 - `enable-user.*`: `--unit <NAME>`, `--no-start`, `--linger`, `--skip-checks`
 - `enable-system.*`: `--unit <NAME>`, `--linger-user <USER>` (runs `systemctl --global enable`)
 
+#### Uninstalling & Cleaning Config/Data
+
+All uninstall and clean scripts support `--dry-run` (`-DryRun` for `.ps1`) and **never** delete your synced folder (e.g., `~/GoogleDrive`):
+
+```bash
+# Uninstall binary + systemd unit (preserves config, state DB, token cache, and synced files)
+./scripts/uninstall/uninstall-user.sh        # also .fish / .ps1
+./scripts/uninstall/uninstall-system.sh      # also .fish / .ps1 (--disable-linger-user <USER>)
+
+# Remove config (~/.config/gdrive-syncd) and/or data (~/.local/share/gdrive-syncd)
+./scripts/clean/clean-user.sh                # also .fish / .ps1 (--config-only, --data-only, --yes)
+./scripts/clean/clean-system.sh --user <USER>  # or --all-users (also .fish / .ps1)
+```
+
 ---
 
 ### 3. Complete `config.toml` Reference & Tuning
