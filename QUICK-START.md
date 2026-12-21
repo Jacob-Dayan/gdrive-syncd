@@ -78,9 +78,13 @@ gdrive-syncd daemon
 
 ### 5. Run Automatically in the Background (`systemd --user`)
 
-If you installed via `scripts/install/install-user.*`, the user unit is already installed at `~/.config/systemd/user/gdrive-syncd.service`. Enable and start it with:
+If you installed via `scripts/install/install-user.*`, the user unit is already installed at `~/.config/systemd/user/gdrive-syncd.service`. Enable and start it (and check that `init`/`auth` are complete) with:
 
 ```bash
+# POSIX sh (also available: enable-user.fish, enable-user.ps1)
+./scripts/enable/enable-user.sh
+
+# Or directly with systemctl:
 systemctl --user enable --now gdrive-syncd.service
 ```
 
@@ -166,13 +170,20 @@ System installer flags (for PowerShell `.ps1`, use PascalCase flags such as `-Pr
 - `--skip-build`: install an already-built `target/release/gdrive-syncd`
 - `--no-systemd`: skip installing `gdrive-syncd.service`
 
-Once installed system-wide, each user on the machine runs `gdrive-syncd init`, `gdrive-syncd auth`, and `systemctl --user enable --now gdrive-syncd.service`.
+Once installed system-wide, each user on the machine runs `gdrive-syncd init`, `gdrive-syncd auth`, and enables the service via `./scripts/enable/enable-user.sh` (or `systemctl --user enable --now gdrive-syncd.service`).
 
-#### Customizing Per-User Installs (`install-user.*`)
+To enable the unit **globally for all users on future logins**, run:
 
-- `--bin-dir <PATH>` / `--systemd-dir <PATH>`: install outside defaults (rewrites `ExecStart=` in the installed unit automatically when `--bin-dir` differs from `~/.local/bin`)
-- `--enable`: run `systemctl --user enable --now gdrive-syncd.service` immediately after install
-- `--skip-build` / `--no-systemd`: skip compilation or unit installation
+```bash
+./scripts/enable/enable-system.sh      # also .fish and .ps1
+# Optional: --linger-user <USER> to start at boot / keep running after logout
+```
+
+#### Customizing Per-User Installs & Enable Scripts
+
+- `install-user.*`: `--bin-dir <PATH>`, `--systemd-dir <PATH>`, `--enable`, `--skip-build`, `--no-systemd` (rewrites `ExecStart=` automatically when `--bin-dir` differs from `~/.local/bin`)
+- `enable-user.*`: `--unit <NAME>`, `--no-start`, `--linger`, `--skip-checks`
+- `enable-system.*`: `--unit <NAME>`, `--linger-user <USER>` (runs `systemctl --global enable`)
 
 ---
 

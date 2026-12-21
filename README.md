@@ -57,9 +57,11 @@ gdrive-syncd init
 # 2. Authenticate via browser (or SSH port-forwarding on headless hosts)
 gdrive-syncd auth
 
-# 3. Run in the foreground, or enable the systemd --user daemon
+# 3. Run in the foreground, or enable the systemd --user daemon on login
 gdrive-syncd daemon
-systemctl --user enable --now gdrive-syncd.service
+./scripts/enable/enable-user.sh        # also .fish / .ps1 (add --linger to run after logout)
+# Or enable globally for all users on the machine (after install-system.*):
+# ./scripts/enable/enable-system.sh    # also .fish / .ps1 (add --linger-user <USER>)
 ```
 
 > **Unverified App Prompt & Custom OAuth Client:** Using the built-in client may show Google's one-time *"Google hasn't verified this app"* screen (`Advanced -> Go to gdrive-syncd`). You can optionally supply your own Desktop App `credentials.json` (`--credentials` or `~/.config/gdrive-syncd/credentials.json`) or compile-time `GDRIVE_SYNCD_CLIENT_ID` / `GDRIVE_SYNCD_CLIENT_SECRET`; custom Google Cloud apps should be published **In Production** to prevent 7-day refresh token expiration. See [QUICK-START.md](QUICK-START.md) for the step-by-step walkthrough.
