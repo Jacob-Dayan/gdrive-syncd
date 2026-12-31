@@ -6,6 +6,7 @@ rust-version = "1.91"
 description = "Lightweight, fault-tolerant, bidirectional Google Drive sync daemon for Linux"
 license = "MIT"
 readme = "README.md"
+repository = "https://github.com/Jacob-Dayan/gdrive-syncd"
 keywords = ["google-drive", "sync", "daemon", "linux", "inotify"]
 categories = ["command-line-utilities", "filesystem"]
 

@@ -8,7 +8,7 @@
 
 ### 1. Install
 
-- **Prebuilt binary (recommended for quick setup):** Download `gdrive-syncd-linux-x86_64.tar.gz` and `gdrive-syncd-linux-x86_64.tar.gz.sha256` from [GitHub Releases](../../releases), verify the checksum, and install it to `~/.local/bin/gdrive-syncd`:
+- **Prebuilt binary (recommended for quick setup):** Download `gdrive-syncd-linux-x86_64.tar.gz` and `gdrive-syncd-linux-x86_64.tar.gz.sha256` from [GitHub Releases](https://github.com/Jacob-Dayan/gdrive-syncd/releases), verify the checksum, and install it to `~/.local/bin/gdrive-syncd`:
   ```bash
   sha256sum -c gdrive-syncd-linux-x86_64.tar.gz.sha256
   tar -xzf gdrive-syncd-linux-x86_64.tar.gz

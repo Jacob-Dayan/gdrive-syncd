@@ -17,7 +17,7 @@ A lightweight, fault-tolerant, bidirectional Google Drive sync daemon for Linux 
 
 ### Prerequisites
 
-- **Prebuilt binary (Linux x86_64):** Download `gdrive-syncd-linux-x86_64.tar.gz` (and `.sha256`) from [GitHub Releases](../../releases). Release binaries include compile-time OAuth2 credentials for zero-config setup.
+- **Prebuilt binary (Linux x86_64):** Download `gdrive-syncd-linux-x86_64.tar.gz` (and `.sha256`) from [GitHub Releases](https://github.com/Jacob-Dayan/gdrive-syncd/releases). Release binaries include compile-time OAuth2 credentials for zero-config setup.
 - **Building from source:** `rustc >= 1.91`, `cargo`, and a build-time C compiler (`gcc` or `clang` for bundled SQLite and `ring`). Source builds do **not** embed hardcoded OAuth2 credentials—provide your own `credentials.json` or compile with `GDRIVE_SYNCD_CLIENT_ID` / `GDRIVE_SYNCD_CLIENT_SECRET`.
 
 ### Helper Scripts (POSIX `sh`)
