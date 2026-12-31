@@ -17,12 +17,12 @@ A lightweight, fault-tolerant, bidirectional Google Drive sync daemon for Linux 
 
 ### Prerequisites
 
-- **Rust toolchain:** `rustc >= 1.91` and `cargo`
-- **Build-time C compiler:** `gcc` or `clang` (for compiling bundled SQLite and `ring`)
+- **Prebuilt binary (Linux x86_64):** Download `gdrive-syncd-linux-x86_64.tar.gz` (and `.sha256`) from [GitHub Releases](../../releases). Release binaries include compile-time OAuth2 credentials for zero-config setup.
+- **Building from source:** `rustc >= 1.91`, `cargo`, and a build-time C compiler (`gcc` or `clang` for bundled SQLite and `ring`). Source builds do **not** embed hardcoded OAuth2 credentials—provide your own `credentials.json` or compile with `GDRIVE_SYNCD_CLIENT_ID` / `GDRIVE_SYNCD_CLIENT_SECRET`.
 
-### Installer Scripts (Recommended)
+### Helper Scripts (POSIX `sh`)
 
-Choose the installer matching your scope and shell (`install-user.*` or `install-system.*` for POSIX `sh`, `fish`, or `pwsh`):
+All scripts under `scripts/` are portable POSIX `sh` (`.sh`) scripts and work from any Linux shell (`sh`, `bash`, `zsh`, `fish`, etc.):
 
 ```bash
 # Per-user install -> ~/.local/bin/gdrive-syncd + ~/.config/systemd/user/gdrive-syncd.service
@@ -33,9 +33,9 @@ Choose the installer matching your scope and shell (`install-user.*` or `install
 ./scripts/install/install-system.sh
 ```
 
-Equivalent `.fish` and `.ps1` scripts are available in `scripts/install/`. Run any installer with `--help` (`-Help` for `.ps1`) for custom prefixes, `--skip-build`, `--no-systemd`, or `--enable`.
+Run any script with `--help` for custom prefixes, `--skip-build`, `--no-systemd`, or `--enable`.
 
-To remove `gdrive-syncd` or clear config/state data (without deleting synced files), use `scripts/uninstall/uninstall-{user,system}.{sh,fish,ps1}` and `scripts/clean/clean-{user,system}.{sh,fish,ps1}`.
+To remove `gdrive-syncd` or clear config/state data (without deleting synced files), use `scripts/uninstall/uninstall-{user,system}.sh` and `scripts/clean/clean-{user,system}.sh`.
 
 ### Manual Build
 
@@ -50,7 +50,8 @@ Ensure `~/.local/bin` is on your `PATH`.
 
 ## Quick Start
 
-`gdrive-syncd` ships with an embedded Desktop OAuth2 client so you can initialize and authenticate immediately without creating a Google Cloud Console project:
+- **Prebuilt GitHub Release binaries** include compile-time OAuth2 credentials so you can run `init` → `auth` → `daemon` immediately without creating a Google Cloud Console project (subject to Google's unverified-app prompt and 100-user cap).
+- **Source builds** do not embed hardcoded credentials—pass `--credentials <PATH>`, place your own Desktop App `credentials.json` at `~/.config/gdrive-syncd/credentials.json`, or set `GDRIVE_SYNCD_CLIENT_ID` and `GDRIVE_SYNCD_CLIENT_SECRET` during `cargo build --release`.
 
 ```bash
 # 1. Create ~/.config/gdrive-syncd/config.toml, ~/GoogleDrive, and starter .gdriveignore
@@ -61,12 +62,12 @@ gdrive-syncd auth
 
 # 3. Run in the foreground, or enable the systemd --user daemon on login
 gdrive-syncd daemon
-./scripts/systemd/enable-user.sh        # also .fish / .ps1 (add --linger to run after logout)
-# Or enable globally for all users on the machine (after install-system.*):
-# ./scripts/systemd/enable-system.sh    # also .fish / .ps1 (add --linger-user <USER>)
+./scripts/systemd/enable-user.sh        # add --linger to run after logout
+# Or enable globally for all users on the machine (after install-system.sh):
+# ./scripts/systemd/enable-system.sh    # add --linger-user <USER>
 ```
 
-> **Unverified App Prompt & Custom OAuth Client:** Using the built-in client may show Google's one-time *"Google hasn't verified this app"* screen (`Advanced -> Go to gdrive-syncd`). You can optionally supply your own Desktop App `credentials.json` (`--credentials` or `~/.config/gdrive-syncd/credentials.json`) or compile-time `GDRIVE_SYNCD_CLIENT_ID` / `GDRIVE_SYNCD_CLIENT_SECRET`; custom Google Cloud apps should be published **In Production** to prevent 7-day refresh token expiration. See [QUICK-START.md](QUICK-START.md) for the step-by-step walkthrough.
+> **Unverified App Prompt & Custom OAuth Client:** Prebuilt release binaries may trigger Google's one-time *"Google hasn't verified this app"* screen (`Advanced -> Go to gdrive-syncd`). If you use your own Google Cloud Desktop App credentials, switch the OAuth consent screen to **In Production** to prevent 7-day refresh token expiration. See [QUICK-START.md](QUICK-START.md) for the step-by-step walkthrough.
 
 ---
 

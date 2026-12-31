@@ -6,35 +6,34 @@
 
 ## Part 1 — New Users (Up and Running in 3 Minutes)
 
-### 1. Build and Install
+### 1. Install
 
-You need:
-- **Rust toolchain:** `rustc >= 1.91` and `cargo`
-- **C compiler:** `gcc` or `clang` (used only at build time for bundled SQLite and `ring`)
+- **Prebuilt binary (recommended for quick setup):** Download `gdrive-syncd-linux-x86_64.tar.gz` and `gdrive-syncd-linux-x86_64.tar.gz.sha256` from [GitHub Releases](../../releases), verify the checksum, and install it to `~/.local/bin/gdrive-syncd`:
+  ```bash
+  sha256sum -c gdrive-syncd-linux-x86_64.tar.gz.sha256
+  tar -xzf gdrive-syncd-linux-x86_64.tar.gz
+  install -Dm755 gdrive-syncd ~/.local/bin/gdrive-syncd
+  ```
+  Prebuilt release binaries include compile-time OAuth2 credentials for zero-config setup (subject to Google's unverified-app prompt and 100-user cap).
 
-The compiled binary uses pure-Rust TLS (`rustls`) and bundled SQLite (`rusqlite`), so it has zero runtime dependencies on system OpenSSL or `libsqlite3`.
+- **Build from source:** You need `rustc >= 1.91`, `cargo`, and a build-time C compiler (`gcc` or `clang` for bundled SQLite and `ring`). Source builds use pure-Rust TLS (`rustls`) and bundled SQLite (`rusqlite`) with zero runtime dependencies on system OpenSSL or `libsqlite3`, and do **not** embed hardcoded OAuth2 credentials (see [Bring Your Own OAuth2 Client](#8-bring-your-own-oauth2-client)).
 
-```bash
-# POSIX sh (bash / dash / zsh)
-./scripts/install/install-user.sh
+  The portable POSIX `sh` installer script works from any Linux shell (`sh`, `bash`, `zsh`, `fish`, etc.):
 
-# Fish shell
-./scripts/install/install-user.fish
+  ```bash
+  ./scripts/install/install-user.sh
+  ```
 
-# PowerShell (pwsh)
-./scripts/install/install-user.ps1
-```
+  The installer builds `gdrive-syncd` in release mode, installs it to `~/.local/bin/gdrive-syncd` (respecting `XDG_BIN_HOME`), and installs the `systemd --user` service unit (pass `--enable` to enable and start it right away, or `--no-systemd` to skip the unit).
 
-The installer builds `gdrive-syncd` in release mode, installs it to `~/.local/bin/gdrive-syncd` (respecting `XDG_BIN_HOME`), and installs the `systemd --user` service unit (pass `--enable` / `-Enable` to enable and start it right away, or `--no-systemd` to skip the unit).
+  Or build and install manually:
 
-Or build and install manually:
+  ```bash
+  cargo build --release
+  install -Dm755 target/release/gdrive-syncd ~/.local/bin/gdrive-syncd
+  ```
 
-```bash
-cargo build --release
-install -Dm755 target/release/gdrive-syncd ~/.local/bin/gdrive-syncd
-```
-
-Make sure `~/.local/bin` is in your `PATH` (if not, the installer prints the exact command for your shell):
+Make sure `~/.local/bin` is in your `PATH` (if not, the installer prints the exact command to add it):
 
 ```bash
 echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
@@ -54,7 +53,8 @@ This creates:
 
 ### 3. Authenticate with Google Drive
 
-`gdrive-syncd` includes a built-in Desktop OAuth2 client so you do **not** need to create a Google Cloud project first:
+- **Prebuilt GitHub Release binaries** include compile-time Desktop OAuth2 credentials so you can run `gdrive-syncd auth` immediately without creating a Google Cloud project.
+- **Source builds** require either your own Desktop App `credentials.json` (via `--credentials <PATH>` or `~/.config/gdrive-syncd/credentials.json`) or `GDRIVE_SYNCD_CLIENT_ID` / `GDRIVE_SYNCD_CLIENT_SECRET` set during `cargo build --release`. See [Bring Your Own OAuth2 Client](#8-bring-your-own-oauth2-client).
 
 ```bash
 gdrive-syncd auth
@@ -62,7 +62,7 @@ gdrive-syncd auth
 
 1. Copy the printed `https://accounts.google.com/o/oauth2/auth?...` URL into your browser.
 2. Sign in and grant access to Google Drive.
-   > **Note — Unverified App Prompt:** When using the built-in client, Google may show a one-time *"Google hasn't verified this app"* screen because the Drive scope is sensitive. Click **Advanced -> Go to gdrive-syncd** to proceed (or see [Bring Your Own OAuth2 Client](#8-bring-your-own-oauth2-client) below).
+   > **Note — Unverified App Prompt:** When using a prebuilt release binary's OAuth client, Google may show a one-time *"Google hasn't verified this app"* screen because the Drive scope is sensitive (and unverified apps are capped at 100 users). Click **Advanced -> Go to gdrive-syncd** to proceed, or follow [Bring Your Own OAuth2 Client](#8-bring-your-own-oauth2-client).
 3. Your browser redirects back to `http://localhost:<port>` and `gdrive-syncd` prints your account name and email. Your OAuth2 token cache is saved at `~/.local/share/gdrive-syncd/token_cache.json` with `0600` permissions.
 
 ### 4. Start Syncing
@@ -78,10 +78,9 @@ gdrive-syncd daemon
 
 ### 5. Run Automatically in the Background (`systemd --user`)
 
-If you installed via `scripts/install/install-user.*`, the user unit is already installed at `~/.config/systemd/user/gdrive-syncd.service`. Enable and start it (and check that `init`/`auth` are complete) with:
+If you installed via `scripts/install/install-user.sh`, the user unit is already installed at `~/.config/systemd/user/gdrive-syncd.service`. Enable and start it (and check that `init`/`auth` are complete) with:
 
 ```bash
-# POSIX sh (also available: enable-user.fish, enable-user.ps1)
 ./scripts/systemd/enable-user.sh
 
 # Or directly with systemctl:
@@ -151,19 +150,18 @@ gdrive-syncd [GLOBAL OPTIONS] <COMMAND>
 
 ### 2. System-Wide & Custom Installation
 
-All six installer scripts live under `scripts/install/` (POSIX `sh`, `fish`, and `pwsh`) and support both per-user and system-wide Linux setups.
+All helper scripts under `scripts/` are portable POSIX `sh` (`.sh`) scripts and work from any Linux shell (`sh`, `bash`, `zsh`, `fish`, etc.).
 
 #### System-Wide Install (Multi-User Hosts)
 
-`install-system.*` compiles the release binary **as your normal user first** (preserving your `rustup`/`cargo` toolchain and avoiding root-owned files in `target/`), then elevates via `sudo` or `doas` only to install the binary and system-wide `systemd --user` unit:
+`install-system.sh` compiles the release binary **as your normal user first** (preserving your `rustup`/`cargo` toolchain and avoiding root-owned files in `target/`), then elevates via `sudo` or `doas` only to install the binary and system-wide `systemd --user` unit:
 
 ```bash
 # Default: /usr/local/bin/gdrive-syncd + /usr/local/lib/systemd/user/gdrive-syncd.service
 ./scripts/install/install-system.sh
-# Also available: ./scripts/install/install-system.fish and ./scripts/install/install-system.ps1
 ```
 
-System installer flags (for PowerShell `.ps1`, use PascalCase flags such as `-Prefix`, `-BinDir`, `-SystemdDir`, `-SkipBuild`, `-NoSystemd`, `-Help`):
+System installer flags:
 - `--prefix <PATH>`: change base prefix (default `/usr/local`, e.g. `--prefix /opt/gdrive-syncd`)
 - `--bin-dir <PATH>`: override binary directory (default `<prefix>/bin`)
 - `--systemd-dir <PATH>`: override system-wide user unit directory (default `<prefix>/lib/systemd/user`)
@@ -175,28 +173,28 @@ Once installed system-wide, each user on the machine runs `gdrive-syncd init`, `
 To enable the unit **globally for all users on future logins**, run:
 
 ```bash
-./scripts/systemd/enable-system.sh      # also .fish and .ps1
+./scripts/systemd/enable-system.sh
 # Optional: --linger-user <USER> to start at boot / keep running after logout
 ```
 
 #### Customizing Per-User Installs & Enable Scripts
 
-- `install-user.*`: `--bin-dir <PATH>`, `--systemd-dir <PATH>`, `--enable`, `--skip-build`, `--no-systemd` (rewrites `ExecStart=` automatically when `--bin-dir` differs from `~/.local/bin`)
-- `enable-user.*`: `--unit <NAME>`, `--no-start`, `--linger`, `--skip-checks`
-- `enable-system.*`: `--unit <NAME>`, `--linger-user <USER>` (runs `systemctl --global enable`)
+- `install-user.sh`: `--bin-dir <PATH>`, `--systemd-dir <PATH>`, `--enable`, `--skip-build`, `--no-systemd` (rewrites `ExecStart=` automatically when `--bin-dir` differs from `~/.local/bin`)
+- `enable-user.sh`: `--unit <NAME>`, `--no-start`, `--linger`, `--skip-checks`
+- `enable-system.sh`: `--unit <NAME>`, `--linger-user <USER>` (runs `systemctl --global enable`)
 
 #### Uninstalling & Cleaning Config/Data
 
-All uninstall and clean scripts support `--dry-run` (`-DryRun` for `.ps1`) and **never** delete your synced folder (e.g., `~/GoogleDrive`):
+All uninstall and clean scripts support `--dry-run` and **never** delete your synced folder (e.g., `~/GoogleDrive`):
 
 ```bash
 # Uninstall binary + systemd unit (preserves config, state DB, token cache, and synced files)
-./scripts/uninstall/uninstall-user.sh        # also .fish / .ps1
-./scripts/uninstall/uninstall-system.sh      # also .fish / .ps1 (--disable-linger-user <USER>)
+./scripts/uninstall/uninstall-user.sh
+./scripts/uninstall/uninstall-system.sh      # optional: --disable-linger-user <USER>
 
 # Remove config (~/.config/gdrive-syncd) and/or data (~/.local/share/gdrive-syncd)
-./scripts/clean/clean-user.sh                # also .fish / .ps1 (--config-only, --data-only, --yes)
-./scripts/clean/clean-system.sh --user <USER>  # or --all-users (also .fish / .ps1)
+./scripts/clean/clean-user.sh                # optional: --config-only, --data-only, --yes
+./scripts/clean/clean-system.sh --user <USER>  # or --all-users
 ```
 
 ---
@@ -411,15 +409,16 @@ __pycache__/
 
 ### 8. Bring Your Own OAuth2 Client
 
-If you want your own Google Drive API quota, or if the embedded client hits Google's unverified-app user cap, you can provide your own Desktop App OAuth2 credentials.
+Source builds require your own OAuth2 Desktop App credentials (unless you download a prebuilt GitHub Release binary or bake them in at compile time). You can also supply your own credentials to get dedicated Google Drive API quota or bypass the 100-user unverified-app cap on prebuilt release binaries.
 
 #### Credential Resolution Precedence
 
 `gdrive-syncd` checks credential sources in this exact order:
 1. `--credentials <PATH>` CLI flag or `credentials_path` in `config.toml` *(errors if missing or invalid)*
 2. `~/.config/gdrive-syncd/credentials.json` *(used automatically if present; errors if malformed)*
-3. Compile-time environment variables `GDRIVE_SYNCD_CLIENT_ID` and `GDRIVE_SYNCD_CLIENT_SECRET` *(used when both are set during `cargo build`)*
-4. Built-in default Desktop App credentials
+3. Compile-time environment variables `GDRIVE_SYNCD_CLIENT_ID` and `GDRIVE_SYNCD_CLIENT_SECRET` *(baked into official GitHub Release binaries, or when both are set during `cargo build`)*
+
+If none of these sources provide credentials, `gdrive-syncd auth` fails with an actionable configuration error.
 
 #### Creating Your Own `credentials.json`
 
