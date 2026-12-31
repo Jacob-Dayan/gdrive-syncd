@@ -36,13 +36,6 @@ const CALLBACK_MAX_REQUEST_BYTES: usize = 8 * 1024;
 /// Full Google Drive read/write scope required for bidirectional sync.
 pub const DRIVE_SCOPES: &[&str] = &["https://www.googleapis.com/auth/drive"];
 
-/// Default embedded Google Cloud Desktop OAuth2 client ID for out-of-the-box usage.
-pub const DEFAULT_CLIENT_ID: &str =
-    "REDACTED_CLIENT_ID";
-
-/// Default embedded Google Cloud Desktop OAuth2 client secret (public Desktop app secret).
-pub const DEFAULT_CLIENT_SECRET: &str = "REDACTED_CLIENT_SECRET";
-
 /// Google OAuth2 authorization endpoint URI.
 pub const GOOGLE_AUTH_URI: &str = "https://accounts.google.com/o/oauth2/auth";
 
@@ -61,8 +54,6 @@ pub enum CredentialSource {
     DefaultFile(PathBuf),
     /// Provided at compile time via `GDRIVE_SYNCD_CLIENT_ID` / `GDRIVE_SYNCD_CLIENT_SECRET`.
     CompileTimeEnv,
-    /// Built-in default Desktop App credentials embedded in the binary.
-    BuiltInDefault,
 }
 
 /// Concrete pure-Rust HTTPS connector type used by `DriveHub` and `yup-oauth2`.
@@ -342,32 +333,21 @@ async fn wait_for_loopback_callback(
     }
 }
 
-/// Interactive OAuth2 delegate used when `build_authenticator` refreshes tokens on demand.
-struct ConsoleFlowDelegate;
+/// Non-interactive delegate used by `build_authenticator` (`daemon` / `resync`) so missing,
+/// expired, or revoked tokens fail immediately instead of hanging under `systemd`.
+struct NonInteractiveFlowDelegate;
 
-impl InstalledFlowDelegate for ConsoleFlowDelegate {
+impl InstalledFlowDelegate for NonInteractiveFlowDelegate {
     fn present_user_url<'a>(
         &'a self,
-        url: &'a str,
-        need_code: bool,
+        _url: &'a str,
+        _need_code: bool,
     ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>> {
         Box::pin(async move {
-            print_auth_prompt(url, None);
-
-            if need_code {
-                println!("Enter the authorization code displayed by Google: ");
-                let _ = std::io::stdout().flush();
-                let mut user_input = String::new();
-                tokio::io::AsyncBufReadExt::read_line(
-                    &mut tokio::io::BufReader::new(tokio::io::stdin()),
-                    &mut user_input,
-                )
-                .await
-                .map_err(|e| format!("failed to read authorization code from stdin: {e}"))?;
-                Ok(user_input.trim_end().to_string())
-            } else {
-                Ok(String::new())
-            }
+            Err(
+                "OAuth2 token is missing, expired, or revoked; run `gdrive-syncd auth` interactively to re-authenticate"
+                    .to_string(),
+            )
         })
     }
 }
@@ -414,47 +394,47 @@ pub fn build_https_client() -> Result<HyperClient<DriveHttpsConnector>, SyncErro
     Ok(Client::builder(TokioExecutor::new()).build(connector))
 }
 
-/// Builds the embedded [`ApplicationSecret`], preferring a non-empty compile-time env override
-/// (`GDRIVE_SYNCD_CLIENT_ID` + `GDRIVE_SYNCD_CLIENT_SECRET`) before falling back to the built-in default.
+/// Builds an [`ApplicationSecret`] from compile-time `GDRIVE_SYNCD_CLIENT_ID` /
+/// `GDRIVE_SYNCD_CLIENT_SECRET` values, returning `None` unless both are non-empty after trimming.
 pub fn embedded_application_secret(
     env_override: Option<(&str, &str)>,
-) -> (ApplicationSecret, CredentialSource) {
-    if let Some((raw_id, raw_secret)) = env_override {
-        let id = raw_id.trim();
-        let secret = raw_secret.trim();
-        if !id.is_empty() && !secret.is_empty() {
-            return (
-                ApplicationSecret {
-                    client_id: id.to_string(),
-                    client_secret: secret.to_string(),
-                    auth_uri: GOOGLE_AUTH_URI.to_string(),
-                    token_uri: GOOGLE_TOKEN_URI.to_string(),
-                    redirect_uris: vec![DEFAULT_REDIRECT_URI.to_string()],
-                    ..Default::default()
-                },
-                CredentialSource::CompileTimeEnv,
-            );
-        }
+) -> Option<ApplicationSecret> {
+    let (raw_id, raw_secret) = env_override?;
+    let id = raw_id.trim();
+    let secret = raw_secret.trim();
+    if id.is_empty() || secret.is_empty() {
+        return None;
     }
 
-    (
-        ApplicationSecret {
-            client_id: DEFAULT_CLIENT_ID.to_string(),
-            client_secret: DEFAULT_CLIENT_SECRET.to_string(),
-            auth_uri: GOOGLE_AUTH_URI.to_string(),
-            token_uri: GOOGLE_TOKEN_URI.to_string(),
-            redirect_uris: vec![DEFAULT_REDIRECT_URI.to_string()],
-            ..Default::default()
-        },
-        CredentialSource::BuiltInDefault,
-    )
+    Some(ApplicationSecret {
+        client_id: id.to_string(),
+        client_secret: secret.to_string(),
+        auth_uri: GOOGLE_AUTH_URI.to_string(),
+        token_uri: GOOGLE_TOKEN_URI.to_string(),
+        redirect_uris: vec![DEFAULT_REDIRECT_URI.to_string()],
+        ..Default::default()
+    })
+}
+
+/// Returns `true` if valid compile-time OAuth2 credentials were baked into this binary.
+pub fn has_compile_time_credentials() -> bool {
+    embedded_application_secret(compile_time_env_credentials()).is_some()
+}
+
+fn compile_time_env_credentials() -> Option<(&'static str, &'static str)> {
+    match (
+        option_env!("GDRIVE_SYNCD_CLIENT_ID"),
+        option_env!("GDRIVE_SYNCD_CLIENT_SECRET"),
+    ) {
+        (Some(id), Some(secret)) => Some((id, secret)),
+        _ => None,
+    }
 }
 
 /// Resolves the OAuth2 [`ApplicationSecret`] using the documented precedence order:
 /// 1. Explicit `--credentials` / `credentials_path` override (error if missing or malformed)
 /// 2. Default `~/.config/gdrive-syncd/credentials.json` if present on disk (error if malformed)
 /// 3. Compile-time `GDRIVE_SYNCD_CLIENT_ID` / `GDRIVE_SYNCD_CLIENT_SECRET`
-/// 4. Built-in default Desktop App credentials
 pub async fn resolve_application_secret(
     explicit_credentials_path: Option<&Path>,
     default_credentials_path: Option<&Path>,
@@ -462,7 +442,7 @@ pub async fn resolve_application_secret(
     if let Some(path) = explicit_credentials_path {
         if !path.exists() {
             return Err(SyncError::Auth(format!(
-                "OAuth2 credentials file not found at {}. Verify --credentials / credentials_path or remove it to use the built-in client.",
+                "OAuth2 credentials file not found at {}. Verify --credentials / credentials_path.",
                 path.display()
             )));
         }
@@ -496,17 +476,22 @@ pub async fn resolve_application_secret(
         ));
     }
 
-    let compile_env = match (
-        option_env!("GDRIVE_SYNCD_CLIENT_ID"),
-        option_env!("GDRIVE_SYNCD_CLIENT_SECRET"),
-    ) {
-        (Some(id), Some(secret)) => Some((id, secret)),
-        _ => None,
-    };
-    Ok(embedded_application_secret(compile_env))
+    if let Some(secret) = embedded_application_secret(compile_time_env_credentials()) {
+        return Ok((secret, CredentialSource::CompileTimeEnv));
+    }
+
+    let default_hint = default_credentials_path
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| Config::default_credentials_path().display().to_string());
+    Err(SyncError::Auth(format!(
+        "no OAuth2 client credentials configured. Either download an official release binary, pass --credentials <PATH>, place credentials.json at {default_hint}, or rebuild with GDRIVE_SYNCD_CLIENT_ID and GDRIVE_SYNCD_CLIENT_SECRET set."
+    )))
 }
 
-/// Builds a persistent `InstalledFlowAuthenticator` using `HTTPRedirect` local callback.
+/// Builds a non-interactive persistent `InstalledFlowAuthenticator` for `daemon` and `resync`.
+///
+/// Fails fast instead of opening a local callback server or waiting for terminal input if the
+/// cached token is missing, expired, or revoked.
 pub async fn build_authenticator(
     credentials_path: Option<&Path>,
     token_cache_path: &Path,
@@ -527,9 +512,9 @@ pub async fn build_authenticator(
 
     restrict_token_permissions(token_cache_path).await;
 
-    let auth = InstalledFlowAuthenticator::builder(secret, InstalledFlowReturnMethod::HTTPRedirect)
+    let auth = InstalledFlowAuthenticator::builder(secret, InstalledFlowReturnMethod::Interactive)
         .with_timeout(AUTH_HTTP_TIMEOUT)
-        .flow_delegate(Box::new(ConsoleFlowDelegate))
+        .flow_delegate(Box::new(NonInteractiveFlowDelegate))
         .persist_tokens_to_disk(token_cache_path)
         .build()
         .await
@@ -670,23 +655,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_uses_builtin_default_when_no_files_present() {
+    async fn resolve_errors_when_no_files_or_compile_env_present() {
         let dir = TempDir::new().unwrap();
         let missing_default = dir.path().join("credentials.json");
 
-        let (secret, source) = resolve_application_secret(None, Some(&missing_default))
-            .await
-            .unwrap();
-
-        if option_env!("GDRIVE_SYNCD_CLIENT_ID").is_none()
-            || option_env!("GDRIVE_SYNCD_CLIENT_SECRET").is_none()
-        {
-            assert_eq!(source, CredentialSource::BuiltInDefault);
-            assert_eq!(secret.client_id, DEFAULT_CLIENT_ID);
-            assert_eq!(secret.client_secret, DEFAULT_CLIENT_SECRET);
-            assert_eq!(secret.auth_uri, GOOGLE_AUTH_URI);
-            assert_eq!(secret.token_uri, GOOGLE_TOKEN_URI);
-            assert_eq!(secret.redirect_uris, vec![DEFAULT_REDIRECT_URI.to_string()]);
+        let res = resolve_application_secret(None, Some(&missing_default)).await;
+        if !has_compile_time_credentials() {
+            let err = res.unwrap_err();
+            assert!(
+                matches!(err, SyncError::Auth(_)),
+                "expected Auth error, got: {err}"
+            );
+            let msg = err.to_string();
+            assert!(msg.contains("credentials.json"), "unexpected msg: {msg}");
+            assert!(
+                msg.contains("GDRIVE_SYNCD_CLIENT_ID"),
+                "unexpected msg: {msg}"
+            );
+        } else {
+            let (_, source) = res.unwrap();
+            assert_eq!(source, CredentialSource::CompileTimeEnv);
         }
     }
 
@@ -777,14 +765,16 @@ mod tests {
 
     #[test]
     fn embedded_secret_prefers_compile_time_env_override() {
-        let (secret, source) = embedded_application_secret(Some(("env-id", "env-secret")));
-        assert_eq!(source, CredentialSource::CompileTimeEnv);
+        let secret = embedded_application_secret(Some(("env-id", "env-secret"))).unwrap();
         assert_eq!(secret.client_id, "env-id");
         assert_eq!(secret.client_secret, "env-secret");
+        assert_eq!(secret.auth_uri, GOOGLE_AUTH_URI);
+        assert_eq!(secret.token_uri, GOOGLE_TOKEN_URI);
+        assert_eq!(secret.redirect_uris, vec![DEFAULT_REDIRECT_URI.to_string()]);
 
-        let (fallback, fallback_source) = embedded_application_secret(Some(("", "ignored")));
-        assert_eq!(fallback_source, CredentialSource::BuiltInDefault);
-        assert_eq!(fallback.client_id, DEFAULT_CLIENT_ID);
+        assert!(embedded_application_secret(Some(("", "ignored"))).is_none());
+        assert!(embedded_application_secret(Some(("id", "   "))).is_none());
+        assert!(embedded_application_secret(None).is_none());
     }
 
     #[test]
@@ -904,5 +894,31 @@ mod tests {
         .expect("authenticate_interactive did not cancel promptly");
 
         assert!(matches!(res, Err(SyncError::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn build_authenticator_fails_fast_when_token_cache_missing() {
+        let dir = TempDir::new().unwrap();
+        let creds_file = dir.path().join("creds.json");
+        let missing_token = dir.path().join("token_cache.json");
+        tokio::fs::write(
+            &creds_file,
+            sample_credentials_json("test-id", "test-secret"),
+        )
+        .await
+        .unwrap();
+        std::fs::set_permissions(&creds_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let auth = build_authenticator(Some(&creds_file), &missing_token)
+            .await
+            .unwrap();
+        let res = tokio::time::timeout(Duration::from_secs(2), auth.token(DRIVE_SCOPES))
+            .await
+            .expect("non-interactive build_authenticator must fail fast instead of blocking");
+        let err = res.unwrap_err().to_string();
+        assert!(
+            err.contains("gdrive-syncd auth"),
+            "expected actionable auth hint, got: {err}"
+        );
     }
 }

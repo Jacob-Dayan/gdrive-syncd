@@ -7,7 +7,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use tokio_util::sync::CancellationToken;
 
-use crate::auth::{AUTH_HTTP_TIMEOUT, authenticate_interactive};
+use crate::auth::{AUTH_HTTP_TIMEOUT, authenticate_interactive, has_compile_time_credentials};
 use crate::config::{Config, ensure_private_dir, expand_tilde, invoked_program_name};
 use crate::db::StateStore;
 use crate::db::models::SyncSummary;
@@ -110,11 +110,19 @@ pub async fn execute_command(cli: Cli, cancel: CancellationToken) -> Result<(), 
             println!("Initialized gdrive-syncd configuration:");
             println!("  config:      {}", config_path.display());
             println!("  sync_dir:    {}", cfg.sync_dir.display());
+            let default_creds = Config::default_credentials_path();
             match &cfg.credentials_path {
                 Some(path) => println!("  credentials: {}", path.display()),
+                None if default_creds.exists() => {
+                    println!("  credentials: {}", default_creds.display());
+                }
+                None if has_compile_time_credentials() => println!(
+                    "  credentials: compile-time default (override with --credentials or {})",
+                    default_creds.display()
+                ),
                 None => println!(
-                    "  credentials: built-in default (override with --credentials or {})",
-                    Config::default_credentials_path().display()
+                    "  credentials: not configured (pass --credentials <PATH>, place credentials.json at {}, or use an official release binary)",
+                    default_creds.display()
                 ),
             }
             println!("  token_cache: {}", cfg.token_cache_path.display());
