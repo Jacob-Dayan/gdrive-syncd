@@ -19,6 +19,7 @@ use crate::drive_client::{
     ChangePage, DriveAbout, DriveBackend, DriveError, FOLDER_MIME_TYPE, RemoteChange, RemoteFile,
 };
 use crate::error::SyncError;
+use google_drive3::yup_oauth2::authenticator::Authenticator;
 
 const FILE_FIELDS: &str = "id,name,parents,mimeType,md5Checksum,size,modifiedTime,trashed";
 const LIST_FIELDS: &str =
@@ -34,15 +35,20 @@ pub struct GoogleDriveBackend {
 }
 
 impl GoogleDriveBackend {
+    /// Constructs a [`GoogleDriveBackend`] reusing an existing [`Authenticator`].
+    pub fn from_authenticator(auth: Authenticator<DriveHttpsConnector>) -> Result<Self, SyncError> {
+        let client = build_https_client()?;
+        let hub = DriveHub::new(client, auth);
+        Ok(Self { hub })
+    }
+
     /// Constructs a [`GoogleDriveBackend`] using OAuth2 credentials and cached tokens.
     pub async fn connect(
         credentials_path: Option<&Path>,
         token_cache_path: &Path,
     ) -> Result<Self, SyncError> {
         let auth = build_authenticator(credentials_path, token_cache_path).await?;
-        let client = build_https_client()?;
-        let hub = DriveHub::new(client, auth);
-        Ok(Self { hub })
+        Self::from_authenticator(auth)
     }
 }
 

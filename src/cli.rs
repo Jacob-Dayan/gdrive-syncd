@@ -7,7 +7,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use tokio_util::sync::CancellationToken;
 
-use crate::auth::authenticate_interactive;
+use crate::auth::{AUTH_HTTP_TIMEOUT, authenticate_interactive};
 use crate::config::{Config, ensure_private_dir, expand_tilde, invoked_program_name};
 use crate::db::StateStore;
 use crate::db::models::SyncSummary;
@@ -127,11 +127,28 @@ pub async fn execute_command(cli: Cli, cancel: CancellationToken) -> Result<(), 
         Command::Auth => {
             let cfg = Config::load_with_cli_hint(&config_path, cli.config.as_deref())?;
             let effective_creds = cli_creds.or_else(|| cfg.credentials_path.clone());
-            authenticate_interactive(effective_creds.as_deref(), &cfg.token_cache_path).await?;
-            let backend =
-                GoogleDriveBackend::connect(effective_creds.as_deref(), &cfg.token_cache_path)
-                    .await?;
-            let about = backend.about().await?;
+            let auth = authenticate_interactive(
+                effective_creds.as_deref(),
+                &cfg.token_cache_path,
+                cancel.clone(),
+            )
+            .await?;
+            let backend = GoogleDriveBackend::from_authenticator(auth)?;
+            let about_res = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(SyncError::Cancelled),
+                res = tokio::time::timeout(AUTH_HTTP_TIMEOUT, backend.about()) => res,
+            };
+            let about = match about_res {
+                Ok(Ok(about)) => about,
+                Ok(Err(err)) => return Err(err.into()),
+                Err(_) => {
+                    return Err(SyncError::Auth(format!(
+                        "timed out after {}s verifying Google Drive account",
+                        AUTH_HTTP_TIMEOUT.as_secs()
+                    )));
+                }
+            };
             println!(
                 "Authenticated Google Drive account: {} ({})",
                 about.display_name.as_deref().unwrap_or("Unknown"),

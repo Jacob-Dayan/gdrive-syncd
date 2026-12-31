@@ -98,8 +98,14 @@ async fn main() -> Result<()> {
     let cancel = CancellationToken::new();
     spawn_shutdown_handler(cancel.clone());
 
-    execute_command(cli, cancel).await?;
-    Ok(())
+    match execute_command(cli, cancel).await {
+        Ok(()) => Ok(()),
+        Err(gdrive_syncd::error::SyncError::Cancelled) => {
+            tracing::info!("operation cancelled");
+            Ok(())
+        }
+        Err(err) => Err(err.into()),
+    }
 }
 
 #[cfg(test)]

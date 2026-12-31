@@ -5,6 +5,7 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::time::Duration;
 
 use google_drive3::common::Client as HyperClient;
 use google_drive3::hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
@@ -15,9 +16,22 @@ use google_drive3::yup_oauth2::{
     self, ApplicationSecret, InstalledFlowAuthenticator, InstalledFlowReturnMethod,
     authenticator::Authenticator, authenticator_delegate::InstalledFlowDelegate,
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 use crate::config::{Config, ensure_private_dir};
 use crate::error::SyncError;
+
+/// Timeout applied to individual OAuth2 HTTP token exchange and verification requests.
+pub const AUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Maximum time to wait for the user to complete browser OAuth2 consent.
+pub const AUTH_FLOW_TIMEOUT: Duration = Duration::from_secs(300);
+
+const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const CALLBACK_MAX_REQUEST_BYTES: usize = 8 * 1024;
 
 /// Full Google Drive read/write scope required for bidirectional sync.
 pub const DRIVE_SCOPES: &[&str] = &["https://www.googleapis.com/auth/drive"];
@@ -54,8 +68,281 @@ pub enum CredentialSource {
 /// Concrete pure-Rust HTTPS connector type used by `DriveHub` and `yup-oauth2`.
 pub type DriveHttpsConnector = HttpsConnector<HttpConnector>;
 
-/// Interactive OAuth2 delegate that clearly prints the consent URL and SSH port-forwarding
-/// guidance for headless Linux environments.
+/// Outcome parsed from a single OAuth2 loopback callback request target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CallbackQueryResult {
+    /// Redirect carried an authorization `code` parameter.
+    Code(String),
+    /// Redirect carried an OAuth2 `error` parameter (e.g. `access_denied`).
+    OAuthError {
+        /// OAuth2 error code string.
+        error: String,
+        /// Optional human-readable error description.
+        description: Option<String>,
+    },
+    /// Request was unrelated to the OAuth callback (e.g. `/favicon.ico`).
+    Ignored,
+}
+
+/// Interactive OAuth2 delegate with a cancellable, bounded loopback HTTP callback listener.
+///
+/// Uses `InstalledFlowReturnMethod::Interactive` in `yup-oauth2` while supplying its own
+/// loopback `redirect_uri`, avoiding `yup-oauth2`'s uncancellable server loop, keep-alive
+/// shutdown stall, and indefinite hang on `?error=...` redirects.
+struct LoopbackFlowDelegate {
+    redirect_uri: String,
+    port: u16,
+    listener: Mutex<Option<TcpListener>>,
+    cancel: CancellationToken,
+}
+
+impl LoopbackFlowDelegate {
+    async fn bind(cancel: CancellationToken) -> Result<Self, SyncError> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| {
+            SyncError::Auth(format!(
+                "failed to bind local OAuth2 callback listener on 127.0.0.1: {e}"
+            ))
+        })?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| SyncError::Auth(format!("failed to read callback listener address: {e}")))?
+            .port();
+        Ok(Self {
+            redirect_uri: format!("http://localhost:{port}"),
+            port,
+            listener: Mutex::new(Some(listener)),
+            cancel,
+        })
+    }
+}
+
+impl InstalledFlowDelegate for LoopbackFlowDelegate {
+    fn redirect_uri(&self) -> Option<&str> {
+        Some(&self.redirect_uri)
+    }
+
+    fn present_user_url<'a>(
+        &'a self,
+        url: &'a str,
+        _need_code: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>> {
+        Box::pin(async move {
+            print_auth_prompt(url, Some(self.port));
+            let listener = self.listener.lock().await.take().ok_or_else(|| {
+                "OAuth2 loopback callback listener was already consumed".to_string()
+            })?;
+            wait_for_loopback_callback(listener, self.cancel.clone(), AUTH_FLOW_TIMEOUT).await
+        })
+    }
+}
+
+fn print_auth_prompt(url: &str, port: Option<u16>) {
+    println!("\nOpen this URL in a browser to authorize gdrive-syncd:\n\n  {url}\n");
+    if let Some(p) = port.or_else(|| extract_redirect_port(url)) {
+        println!(
+            "If running on a headless/SSH machine, forward the callback port from your local machine:\n  ssh -L {p}:127.0.0.1:{p} <user>@<host>\n"
+        );
+    }
+    let _ = std::io::stdout().flush();
+}
+
+/// Decodes `application/x-www-form-urlencoded` percent escapes and `+` spaces.
+fn percent_decode_form(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Parses an HTTP request target (e.g. `/?code=4%2Fabc&scope=...`) for OAuth2 callback parameters.
+fn parse_oauth_callback_query(target: &str) -> CallbackQueryResult {
+    let without_fragment = target.split('#').next().unwrap_or(target);
+    let Some((_, query)) = without_fragment.split_once('?') else {
+        return CallbackQueryResult::Ignored;
+    };
+
+    let mut code = None;
+    let mut error = None;
+    let mut description = None;
+
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = percent_decode_form(raw_k);
+        let val = percent_decode_form(raw_v);
+        match key.as_str() {
+            "code" if !val.is_empty() => code = Some(val),
+            "error" if !val.is_empty() => error = Some(val),
+            "error_description" if !val.is_empty() => description = Some(val),
+            _ => {}
+        }
+    }
+
+    if let Some(code) = code {
+        CallbackQueryResult::Code(code)
+    } else if let Some(error) = error {
+        CallbackQueryResult::OAuthError { error, description }
+    } else {
+        CallbackQueryResult::Ignored
+    }
+}
+
+async fn write_http_response(
+    stream: &mut TcpStream,
+    status_line: &str,
+    content_type: &str,
+    body: &str,
+) {
+    let response = format!(
+        "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.flush().await;
+    let _ = stream.shutdown().await;
+}
+
+async fn read_http_request_target(stream: &mut TcpStream) -> Option<String> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+
+    let read_res = tokio::time::timeout(CALLBACK_READ_TIMEOUT, async {
+        loop {
+            let n = stream.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            let remaining = CALLBACK_MAX_REQUEST_BYTES.saturating_sub(buf.len());
+            let take = n.min(remaining);
+            buf.extend_from_slice(&chunk[..take]);
+            if buf.windows(2).any(|w| w == b"\r\n") || buf.contains(&b'\n') {
+                break;
+            }
+            if buf.len() >= CALLBACK_MAX_REQUEST_BYTES {
+                break;
+            }
+        }
+        Some(())
+    })
+    .await;
+
+    if !matches!(read_res, Ok(Some(()))) || buf.is_empty() {
+        return None;
+    }
+
+    let text = String::from_utf8_lossy(&buf);
+    let request_line = text.lines().next()?;
+    let mut parts = request_line.split_whitespace();
+    let _method = parts.next()?;
+    let target = parts.next()?;
+    Some(target.to_string())
+}
+
+async fn wait_for_loopback_callback(
+    listener: TcpListener,
+    cancel: CancellationToken,
+    timeout: Duration,
+) -> Result<String, String> {
+    let deadline = tokio::time::Instant::now() + timeout;
+
+    loop {
+        let mut stream = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                return Err("cancelled while waiting for OAuth2 callback".to_string());
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                return Err(format!(
+                    "timed out after {}s waiting for OAuth2 browser callback",
+                    timeout.as_secs()
+                ));
+            }
+            accepted = listener.accept() => {
+                match accepted {
+                    Ok((stream, _)) => stream,
+                    Err(err) => {
+                        tracing::debug!(error = %err, "error accepting OAuth2 loopback connection");
+                        continue;
+                    }
+                }
+            }
+        };
+
+        let Some(target) = read_http_request_target(&mut stream).await else {
+            continue;
+        };
+
+        match parse_oauth_callback_query(&target) {
+            CallbackQueryResult::Code(code) => {
+                write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    "<!doctype html><html><head><title>gdrive-syncd</title></head><body><h1>Authorization received</h1><p>You may now close this browser tab.</p></body></html>",
+                )
+                .await;
+                return Ok(code);
+            }
+            CallbackQueryResult::OAuthError { error, description } => {
+                let detail = match description {
+                    Some(desc) => format!("{error}: {desc}"),
+                    None => error,
+                };
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain; charset=utf-8",
+                    &format!("Authorization failed: {detail}\n"),
+                )
+                .await;
+                return Err(format!("OAuth2 authorization denied ({detail})"));
+            }
+            CallbackQueryResult::Ignored => {
+                write_http_response(
+                    &mut stream,
+                    "404 Not Found",
+                    "text/plain; charset=utf-8",
+                    "Waiting for OAuth2 callback.\n",
+                )
+                .await;
+            }
+        }
+    }
+}
+
+/// Interactive OAuth2 delegate used when `build_authenticator` refreshes tokens on demand.
 struct ConsoleFlowDelegate;
 
 impl InstalledFlowDelegate for ConsoleFlowDelegate {
@@ -65,13 +352,7 @@ impl InstalledFlowDelegate for ConsoleFlowDelegate {
         need_code: bool,
     ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>> {
         Box::pin(async move {
-            println!("\nOpen this URL in a browser to authorize gdrive-syncd:\n\n  {url}\n");
-            if let Some(port) = extract_redirect_port(url) {
-                println!(
-                    "If running on a headless/SSH machine, forward the callback port from your local machine:\n  ssh -L {port}:127.0.0.1:{port} <user>@<host>\n"
-                );
-            }
-            let _ = std::io::stdout().flush();
+            print_auth_prompt(url, None);
 
             if need_code {
                 println!("Enter the authorization code displayed by Google: ");
@@ -247,6 +528,7 @@ pub async fn build_authenticator(
     restrict_token_permissions(token_cache_path).await;
 
     let auth = InstalledFlowAuthenticator::builder(secret, InstalledFlowReturnMethod::HTTPRedirect)
+        .with_timeout(AUTH_HTTP_TIMEOUT)
         .flow_delegate(Box::new(ConsoleFlowDelegate))
         .persist_tokens_to_disk(token_cache_path)
         .build()
@@ -256,15 +538,59 @@ pub async fn build_authenticator(
     Ok(auth)
 }
 
-/// Runs interactive browser OAuth2 consent (or refreshes cached token) and secures token cache with `0600`.
+/// Runs interactive browser OAuth2 consent (or refreshes cached token) with cancellation and
+/// timeouts, and secures the token cache with `0600` permissions.
 pub async fn authenticate_interactive(
     credentials_path: Option<&Path>,
     token_cache_path: &Path,
+    cancel: CancellationToken,
 ) -> Result<Authenticator<DriveHttpsConnector>, SyncError> {
-    let auth = build_authenticator(credentials_path, token_cache_path).await?;
-    auth.token(DRIVE_SCOPES)
+    let default_creds = Config::default_credentials_path();
+    let (secret, source) =
+        resolve_application_secret(credentials_path, Some(default_creds.as_path())).await?;
+    tracing::debug!(?source, "resolved OAuth2 application secret");
+
+    if let Some(parent) = token_cache_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let parent_buf = parent.to_path_buf();
+        tokio::task::spawn_blocking(move || ensure_private_dir(&parent_buf))
+            .await
+            .map_err(|e| SyncError::Auth(format!("directory setup task panicked: {e}")))??;
+    }
+
+    restrict_token_permissions(token_cache_path).await;
+
+    let delegate = LoopbackFlowDelegate::bind(cancel.clone()).await?;
+    let auth = InstalledFlowAuthenticator::builder(secret, InstalledFlowReturnMethod::Interactive)
+        .with_timeout(AUTH_HTTP_TIMEOUT)
+        .flow_delegate(Box::new(delegate))
+        .persist_tokens_to_disk(token_cache_path)
+        .build()
         .await
-        .map_err(|e| SyncError::Auth(format!("OAuth2 token acquisition failed: {e}")))?;
+        .map_err(|e| SyncError::Auth(format!("failed to initialize OAuth2 authenticator: {e}")))?;
+
+    let token_res = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(SyncError::Cancelled),
+        res = tokio::time::timeout(AUTH_FLOW_TIMEOUT, auth.token(DRIVE_SCOPES)) => res,
+    };
+
+    match token_res {
+        Ok(Ok(_)) => {}
+        Ok(Err(_)) if cancel.is_cancelled() => return Err(SyncError::Cancelled),
+        Ok(Err(e)) => {
+            return Err(SyncError::Auth(format!(
+                "OAuth2 token acquisition failed: {e}"
+            )));
+        }
+        Err(_) => {
+            return Err(SyncError::Auth(format!(
+                "timed out after {}s waiting for OAuth2 authentication",
+                AUTH_FLOW_TIMEOUT.as_secs()
+            )));
+        }
+    }
 
     restrict_token_permissions(token_cache_path).await;
     Ok(auth)
@@ -459,5 +785,124 @@ mod tests {
         let (fallback, fallback_source) = embedded_application_secret(Some(("", "ignored")));
         assert_eq!(fallback_source, CredentialSource::BuiltInDefault);
         assert_eq!(fallback.client_id, DEFAULT_CLIENT_ID);
+    }
+
+    #[test]
+    fn parses_oauth_callback_query_variants() {
+        assert_eq!(
+            parse_oauth_callback_query("/?code=4%2Ftest%2Bcode&scope=drive"),
+            CallbackQueryResult::Code("4/test+code".to_string())
+        );
+        assert_eq!(
+            parse_oauth_callback_query(
+                "/?error=access_denied&error_description=User+cancelled+consent"
+            ),
+            CallbackQueryResult::OAuthError {
+                error: "access_denied".to_string(),
+                description: Some("User cancelled consent".to_string()),
+            }
+        );
+        assert_eq!(
+            parse_oauth_callback_query("/favicon.ico"),
+            CallbackQueryResult::Ignored
+        );
+        assert_eq!(
+            parse_oauth_callback_query("/?state=abc"),
+            CallbackQueryResult::Ignored
+        );
+    }
+
+    #[tokio::test]
+    async fn loopback_callback_accepts_code_after_favicon_and_closes_immediately() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cancel = CancellationToken::new();
+
+        let server = tokio::spawn(wait_for_loopback_callback(
+            listener,
+            cancel,
+            Duration::from_secs(5),
+        ));
+
+        let mut fav_sock = TcpStream::connect(addr).await.unwrap();
+        fav_sock
+            .write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut fav_resp = String::new();
+        fav_sock.read_to_string(&mut fav_resp).await.unwrap();
+        assert!(fav_resp.starts_with("HTTP/1.1 404 Not Found"));
+        assert!(fav_resp.contains("Connection: close"));
+
+        let mut code_sock = TcpStream::connect(addr).await.unwrap();
+        code_sock
+            .write_all(
+                b"GET /?code=4%2Ftest%2Bcode&scope=drive HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut code_resp = String::new();
+        code_sock.read_to_string(&mut code_resp).await.unwrap();
+        assert!(code_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(code_resp.contains("Connection: close"));
+
+        let code = server.await.unwrap().unwrap();
+        assert_eq!(code, "4/test+code");
+    }
+
+    #[tokio::test]
+    async fn loopback_callback_fails_immediately_on_oauth_error() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cancel = CancellationToken::new();
+
+        let server = tokio::spawn(wait_for_loopback_callback(
+            listener,
+            cancel,
+            Duration::from_secs(5),
+        ));
+
+        let mut err_sock = TcpStream::connect(addr).await.unwrap();
+        err_sock
+            .write_all(b"GET /?error=access_denied HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut resp = String::new();
+        err_sock.read_to_string(&mut resp).await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 400 Bad Request"));
+        assert!(resp.contains("Connection: close"));
+
+        let err = server.await.unwrap().unwrap_err();
+        assert!(err.contains("access_denied"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn authenticate_interactive_cancels_promptly() {
+        let dir = TempDir::new().unwrap();
+        let creds_file = dir.path().join("creds.json");
+        let token_file = dir.path().join("token_cache.json");
+        tokio::fs::write(
+            &creds_file,
+            sample_credentials_json("test-id", "test-secret"),
+        )
+        .await
+        .unwrap();
+        std::fs::set_permissions(&creds_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let cancel = CancellationToken::new();
+        let cancel_trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            cancel_trigger.cancel();
+        });
+
+        let res = tokio::time::timeout(
+            Duration::from_secs(2),
+            authenticate_interactive(Some(&creds_file), &token_file, cancel),
+        )
+        .await
+        .expect("authenticate_interactive did not cancel promptly");
+
+        assert!(matches!(res, Err(SyncError::Cancelled)));
     }
 }
