@@ -224,129 +224,155 @@ impl<B: DriveBackend> SyncEngine<B> {
             let Some(parent_id) = file.parents.first().cloned() else {
                 continue;
             };
-            let export_ext = export_mime.and_then(|_| {
-                match classify_remote_mime(&file.mime_type, self.config.workspace_docs_mode) {
-                    WorkspaceClassification::Exportable { ext, .. } => Some(ext),
-                    _ => None,
-                }
-            });
-
             let existing = self.db.get_by_id(&file.id).await?;
-            let target_rel = self
-                .resolve_single_remote_rel_path(
+            let fallback_rel = existing
+                .as_ref()
+                .map(|r| r.local_rel_path.clone())
+                .unwrap_or_else(|| file.name.clone());
+            if let Err(err) = self
+                .apply_single_remote_file(
                     &file,
-                    &parent_id,
-                    root_id,
-                    export_ext,
-                    existing.as_ref(),
-                )
-                .await?;
-
-            if self.is_ignored(&target_rel, false).await {
-                continue;
-            }
-
-            let mut tracked_after_move = existing.clone();
-            if let Some(ref old_rec) = existing
-                && old_rec.local_rel_path != target_rel
-            {
-                let old_abs = self.config.sync_dir.join(&old_rec.local_rel_path);
-                let new_abs = self.config.sync_dir.join(&target_rel);
-                if let Some(parent_rel) = parent_rel_path(&target_rel) {
-                    self.ensure_local_dir(parent_rel).await?;
-                }
-                if old_abs.is_file() && !new_abs.exists() {
-                    let _l1 = self
-                        .in_flight
-                        .acquire(PathBuf::from(&old_rec.local_rel_path));
-                    let _l2 = self.in_flight.acquire(PathBuf::from(&target_rel));
-                    tokio::fs::rename(&old_abs, &new_abs).await?;
-                }
-                let mut moved_rec = old_rec.clone();
-                moved_rec.local_rel_path = target_rel.clone();
-                moved_rec.parent_id = Some(parent_id.clone());
-                self.db.upsert_file(moved_rec.clone()).await?;
-                tracked_after_move = Some(moved_rec);
-            }
-
-            let abs_path = self.config.sync_dir.join(&target_rel);
-            if abs_path.is_file() {
-                if export_mime.is_some() {
-                    let unchanged = tracked_after_move
-                        .as_ref()
-                        .is_some_and(|r| r.remote_mtime == file.modified_time);
-                    if !unchanged {
-                        self.pull_remote_file(
-                            &file,
-                            &target_rel,
-                            &parent_id,
-                            export_mime,
-                            SyncStatus::Synced,
-                        )
-                        .await?;
-                    }
-                    continue;
-                }
-
-                let local_md5 = hash_file_md5(abs_path.clone()).await?;
-                if file.md5_checksum.as_deref() == Some(local_md5.as_str()) {
-                    let local_mtime = get_file_mtime(abs_path).await.ok();
-                    self.db
-                        .upsert_file(FileRecord {
-                            file_id: file.id,
-                            local_rel_path: target_rel,
-                            parent_id: Some(parent_id),
-                            mime_type: file.mime_type,
-                            is_dir: false,
-                            md5_checksum: Some(local_md5),
-                            local_mtime,
-                            remote_mtime: file.modified_time,
-                            sync_status: SyncStatus::Synced,
-                        })
-                        .await?;
-                } else if tracked_after_move
-                    .as_ref()
-                    .and_then(|r| r.md5_checksum.as_deref())
-                    == Some(local_md5.as_str())
-                {
-                    self.pull_remote_file(&file, &target_rel, &parent_id, None, SyncStatus::Synced)
-                        .await?;
-                } else if let Some(ref rec) = tracked_after_move
-                    && rec.md5_checksum.is_some()
-                    && file.md5_checksum == rec.md5_checksum
-                {
-                    // Remote only changed metadata/name/parent while content was untouched; push local edits.
-                    self.push_updated_file_inner(rec, &local_md5, false).await?;
-                } else {
-                    tracing::warn!(
-                        path = %target_rel,
-                        "conflict on remote change: preserving local edits before pulling remote version"
-                    );
-                    preserve_local_conflict(
-                        &self.config.sync_dir,
-                        Path::new(&target_rel),
-                        &self.in_flight,
-                    )
-                    .await?;
-                    self.pull_remote_file(
-                        &file,
-                        &target_rel,
-                        &parent_id,
-                        None,
-                        SyncStatus::Conflict,
-                    )
-                    .await?;
-                }
-            } else {
-                self.pull_remote_file(
-                    &file,
-                    &target_rel,
                     &parent_id,
                     export_mime,
-                    SyncStatus::Synced,
+                    existing.as_ref(),
+                    root_id,
+                )
+                .await
+            {
+                if Self::is_fatal_sync_error(&err) {
+                    return Err(err);
+                }
+                self.record_file_error(
+                    existing.as_ref(),
+                    Some(&file.id),
+                    &fallback_rel,
+                    Some(&parent_id),
+                    Some(&file.mime_type),
+                    &err,
                 )
                 .await?;
             }
+        }
+        Ok(())
+    }
+
+    async fn apply_single_remote_file(
+        &self,
+        file: &RemoteFile,
+        parent_id: &str,
+        export_mime: Option<&'static str>,
+        existing: Option<&FileRecord>,
+        root_id: &str,
+    ) -> Result<(), SyncError> {
+        let export_ext = export_mime.and_then(|_| {
+            match classify_remote_mime(&file.mime_type, self.config.workspace_docs_mode) {
+                WorkspaceClassification::Exportable { ext, .. } => Some(ext),
+                _ => None,
+            }
+        });
+
+        let target_rel = self
+            .resolve_single_remote_rel_path(file, parent_id, root_id, export_ext, existing)
+            .await?;
+
+        if self.is_ignored(&target_rel, false).await {
+            return Ok(());
+        }
+
+        let mut tracked_after_move = existing.cloned();
+        if let Some(old_rec) = existing
+            && old_rec.local_rel_path != target_rel
+        {
+            let old_abs = self.config.sync_dir.join(&old_rec.local_rel_path);
+            let new_abs = self.config.sync_dir.join(&target_rel);
+            if let Some(parent_rel) = parent_rel_path(&target_rel) {
+                self.ensure_local_dir(parent_rel).await?;
+            }
+            if old_abs.is_file() && !new_abs.exists() {
+                let _l1 = self
+                    .in_flight
+                    .acquire(PathBuf::from(&old_rec.local_rel_path));
+                let _l2 = self.in_flight.acquire(PathBuf::from(&target_rel));
+                tokio::fs::rename(&old_abs, &new_abs).await?;
+            }
+            let mut moved_rec = old_rec.clone();
+            moved_rec.local_rel_path = target_rel.clone();
+            moved_rec.parent_id = Some(parent_id.to_string());
+            self.db.upsert_file(moved_rec.clone()).await?;
+            tracked_after_move = Some(moved_rec);
+        }
+
+        let abs_path = self.config.sync_dir.join(&target_rel);
+        if abs_path.is_file() {
+            if export_mime.is_some() {
+                let unchanged = tracked_after_move
+                    .as_ref()
+                    .is_some_and(|r| r.remote_mtime == file.modified_time);
+                if !unchanged {
+                    self.pull_remote_file(
+                        file,
+                        &target_rel,
+                        parent_id,
+                        export_mime,
+                        SyncStatus::Synced,
+                    )
+                    .await?;
+                }
+                return Ok(());
+            }
+
+            let local_md5 = hash_file_md5(abs_path.clone()).await?;
+            if file.md5_checksum.as_deref() == Some(local_md5.as_str()) {
+                let local_mtime = get_file_mtime(abs_path).await.ok();
+                self.db
+                    .upsert_file(FileRecord {
+                        file_id: file.id.clone(),
+                        local_rel_path: target_rel,
+                        parent_id: Some(parent_id.to_string()),
+                        mime_type: file.mime_type.clone(),
+                        is_dir: false,
+                        md5_checksum: Some(local_md5),
+                        local_mtime,
+                        remote_mtime: file.modified_time,
+                        sync_status: SyncStatus::Synced,
+                    })
+                    .await?;
+            } else if tracked_after_move
+                .as_ref()
+                .and_then(|r| r.md5_checksum.as_deref())
+                == Some(local_md5.as_str())
+            {
+                self.pull_remote_file(file, &target_rel, parent_id, None, SyncStatus::Synced)
+                    .await?;
+            } else if let Some(ref rec) = tracked_after_move
+                && rec.md5_checksum.is_some()
+                && file.md5_checksum == rec.md5_checksum
+            {
+                // Remote only changed metadata/name/parent while content was untouched; push local edits.
+                self.push_updated_file_inner(rec, &local_md5, false).await?;
+            } else {
+                tracing::warn!(
+                    path = %target_rel,
+                    "conflict on remote change: preserving local edits before pulling remote version"
+                );
+                preserve_local_conflict(
+                    &self.config.sync_dir,
+                    Path::new(&target_rel),
+                    &self.in_flight,
+                )
+                .await?;
+                self.pull_remote_file(file, &target_rel, parent_id, None, SyncStatus::Conflict)
+                    .await?;
+            }
+        } else {
+            self.pull_remote_file(
+                file,
+                &target_rel,
+                parent_id,
+                export_mime,
+                SyncStatus::Synced,
+            )
+            .await?;
         }
         Ok(())
     }
@@ -382,35 +408,22 @@ impl<B: DriveBackend> SyncEngine<B> {
             dir_removals.iter().map(|d| d.file_id.clone()).collect();
 
         for file_rec in file_removals {
-            let abs = self.config.sync_dir.join(&file_rec.local_rel_path);
-            if !abs.is_file() || is_workspace_native(&file_rec.mime_type) {
-                if abs.is_file() {
-                    self.remove_local_file_with_lease(&file_rec.local_rel_path)
-                        .await?;
+            if let Err(err) = self
+                .apply_single_remote_removal(&file_rec, &removed_dir_ids, root_id)
+                .await
+            {
+                if Self::is_fatal_sync_error(&err) {
+                    return Err(err);
                 }
-                self.db.delete_by_id(&file_rec.file_id).await?;
-                continue;
-            }
-
-            let local_md5 = hash_file_md5(abs).await?;
-            if file_rec.md5_checksum.as_deref() == Some(local_md5.as_str()) {
-                self.remove_local_file_with_lease(&file_rec.local_rel_path)
-                    .await?;
-                self.db.delete_by_id(&file_rec.file_id).await?;
-            } else {
-                tracing::warn!(
-                    path = %file_rec.local_rel_path,
-                    "remote file was trashed/removed while local file has uncommitted edits; preserving local copy"
-                );
-                self.db.delete_by_id(&file_rec.file_id).await?;
-                let parent_removed = file_rec
-                    .parent_id
-                    .as_ref()
-                    .is_some_and(|pid| removed_dir_ids.contains(pid));
-                if !parent_removed {
-                    self.push_new_file(&file_rec.local_rel_path, root_id, Some(local_md5))
-                        .await?;
-                }
+                self.record_file_error(
+                    Some(&file_rec),
+                    Some(&file_rec.file_id),
+                    &file_rec.local_rel_path,
+                    file_rec.parent_id.as_deref(),
+                    Some(&file_rec.mime_type),
+                    &err,
+                )
+                .await?;
             }
         }
 
@@ -426,6 +439,45 @@ impl<B: DriveBackend> SyncEngine<B> {
             self.db.delete_subtree(&dir_rec.local_rel_path).await?;
         }
 
+        Ok(())
+    }
+
+    async fn apply_single_remote_removal(
+        &self,
+        file_rec: &FileRecord,
+        removed_dir_ids: &HashSet<String>,
+        root_id: &str,
+    ) -> Result<(), SyncError> {
+        let abs = self.config.sync_dir.join(&file_rec.local_rel_path);
+        if !abs.is_file() || is_workspace_native(&file_rec.mime_type) {
+            if abs.is_file() {
+                self.remove_local_file_with_lease(&file_rec.local_rel_path)
+                    .await?;
+            }
+            self.db.delete_by_id(&file_rec.file_id).await?;
+            return Ok(());
+        }
+
+        let local_md5 = hash_file_md5(abs).await?;
+        if file_rec.md5_checksum.as_deref() == Some(local_md5.as_str()) {
+            self.remove_local_file_with_lease(&file_rec.local_rel_path)
+                .await?;
+            self.db.delete_by_id(&file_rec.file_id).await?;
+        } else {
+            tracing::warn!(
+                path = %file_rec.local_rel_path,
+                "remote file was trashed/removed while local file has uncommitted edits; preserving local copy"
+            );
+            self.db.delete_by_id(&file_rec.file_id).await?;
+            let parent_removed = file_rec
+                .parent_id
+                .as_ref()
+                .is_some_and(|pid| removed_dir_ids.contains(pid));
+            if !parent_removed {
+                self.push_new_file(&file_rec.local_rel_path, root_id, Some(local_md5))
+                    .await?;
+            }
+        }
         Ok(())
     }
 

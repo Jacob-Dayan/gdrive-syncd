@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::db::models::{FileRecord, SyncStatus};
 use crate::drive_client::{DriveBackend, DriveError};
 use crate::error::SyncError;
-use crate::hash::{get_file_mtime, hash_file_md5};
+use crate::hash::{EMPTY_FILE_MD5, get_file_mtime, hash_file_md5};
 use crate::sync_engine::SyncEngine;
 use crate::sync_engine::paths::{file_name_of_rel, parent_rel_path, rel_path_from_abs};
 use crate::sync_engine::workspace::is_workspace_native;
@@ -330,6 +330,10 @@ impl<B: DriveBackend> SyncEngine<B> {
             let Some(ref expected_md5) = missing_file.md5_checksum else {
                 continue;
             };
+            // Empty files all share the same MD5 digest; avoid misclassifying delete+create as rename.
+            if expected_md5 == EMPTY_FILE_MD5 {
+                continue;
+            }
             if let Some((idx, (new_rel, _))) = untracked_existing_files
                 .iter()
                 .enumerate()

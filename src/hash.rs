@@ -13,6 +13,9 @@ use crate::error::SyncError;
 
 const HASH_BUF_SIZE: usize = 64 * 1024;
 
+/// Lowercase hexadecimal MD5 digest of a 0-byte empty file.
+pub const EMPTY_FILE_MD5: &str = "d41d8cd98f00b204e9800998ecf8427e";
+
 /// Computes the lowercase hexadecimal MD5 digest of `path` using buffered streaming in `spawn_blocking`.
 pub async fn hash_file_md5(path: PathBuf) -> Result<String, SyncError> {
     tokio::task::spawn_blocking(move || {
@@ -66,10 +69,9 @@ pub async fn set_file_mtime(path: PathBuf, unix_secs: i64) -> Result<(), SyncErr
             UNIX_EPOCH - Duration::from_secs(unix_secs.unsigned_abs())
         };
         let times = FileTimes::new().set_modified(modified);
-        OpenOptions::new()
-            .write(true)
-            .open(&path)?
-            .set_times(times)?;
+        // Prefer read-only open since futimens succeeds on owner-readable 0444 files on Unix.
+        let file = File::open(&path).or_else(|_| OpenOptions::new().write(true).open(&path))?;
+        file.set_times(times)?;
         Ok(())
     })
     .await
@@ -113,6 +115,25 @@ mod tests {
             .await
             .unwrap();
         let actual_ts = get_file_mtime(tmp.path().to_path_buf()).await.unwrap();
+        assert_eq!(actual_ts, target_ts);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn set_file_mtime_succeeds_on_read_only_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = NamedTempFile::new().unwrap();
+        let path = tmp.path().to_path_buf();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+        let target_ts = 1_700_000_456i64;
+        let res = set_file_mtime(path.clone(), target_ts).await;
+        let actual_ts = get_file_mtime(path.clone()).await.unwrap();
+        // Restore write permission before temp cleanup.
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644));
+
+        res.unwrap();
         assert_eq!(actual_ts, target_ts);
     }
 }

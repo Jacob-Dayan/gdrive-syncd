@@ -122,18 +122,46 @@ impl<B: DriveBackend> SyncEngine<B> {
             local_files_remaining.remove(&item.rel_path);
 
             let tracked = db_by_id.get(item.file.id.as_str()).copied();
-            self.reconcile_remote_file(item, tracked).await?;
+            if let Err(err) = self.reconcile_remote_file(item, tracked).await {
+                if Self::is_fatal_sync_error(&err) {
+                    return Err(err);
+                }
+                self.record_file_error(
+                    tracked,
+                    Some(&item.file.id),
+                    &item.rel_path,
+                    Some(&item.parent_id),
+                    Some(&item.file.mime_type),
+                    &err,
+                )
+                .await?;
+            }
         }
 
         // Step 5: Handle local files not present on remote.
         let mut remaining_sorted: Vec<String> = local_files_remaining.into_iter().collect();
         remaining_sorted.sort();
         for local_rel in remaining_sorted {
-            if let Some(rec) = db_by_path.get(local_rel.as_str()).copied() {
+            let tracked = db_by_path.get(local_rel.as_str()).copied();
+            let res = if let Some(rec) = tracked {
                 self.reconcile_missing_remote_file(rec, &local_rel, &root_id)
-                    .await?;
+                    .await
             } else {
-                self.push_new_file(&local_rel, &root_id, None).await?;
+                self.push_new_file(&local_rel, &root_id, None).await
+            };
+            if let Err(err) = res {
+                if Self::is_fatal_sync_error(&err) {
+                    return Err(err);
+                }
+                self.record_file_error(
+                    tracked,
+                    tracked.map(|r| r.file_id.as_str()),
+                    &local_rel,
+                    tracked.and_then(|r| r.parent_id.as_deref()),
+                    tracked.map(|r| r.mime_type.as_str()),
+                    &err,
+                )
+                .await?;
             }
         }
 
@@ -165,26 +193,33 @@ impl<B: DriveBackend> SyncEngine<B> {
     ) -> Result<bool, SyncError> {
         let db_by_id: HashMap<&str, &FileRecord> =
             db_records.iter().map(|r| (r.file_id.as_str(), r)).collect();
+        // Track effective DB paths in memory so descendants updated by `rename_subtree`
+        // are skipped instead of triggering redundant per-file DB upserts.
+        let mut current_paths: HashMap<String, String> = db_records
+            .iter()
+            .map(|r| (r.file_id.clone(), r.local_rel_path.clone()))
+            .collect();
         let mut any_moved = false;
 
         for item in resolved_remote {
             let Some(old_rec) = db_by_id.get(item.file.id.as_str()).copied() else {
                 continue;
             };
-            if old_rec.local_rel_path == item.rel_path {
+            let Some(current_rel) = current_paths.get(&item.file.id).cloned() else {
+                continue;
+            };
+            if current_rel == item.rel_path {
                 continue;
             }
 
             any_moved = true;
-            let old_abs = self.config.sync_dir.join(&old_rec.local_rel_path);
+            let old_abs = self.config.sync_dir.join(&current_rel);
             let new_abs = self.config.sync_dir.join(&item.rel_path);
             if old_abs.exists() && !new_abs.exists() {
                 if let Some(parent_rel) = parent_rel_path(&item.rel_path) {
                     self.ensure_local_dir(parent_rel).await?;
                 }
-                let _l1 = self
-                    .in_flight
-                    .acquire(PathBuf::from(&old_rec.local_rel_path));
+                let _l1 = self.in_flight.acquire(PathBuf::from(&current_rel));
                 let _l2 = self.in_flight.acquire(PathBuf::from(&item.rel_path));
                 tokio::fs::rename(&old_abs, &new_abs).await?;
             }
@@ -193,16 +228,24 @@ impl<B: DriveBackend> SyncEngine<B> {
                 self.db
                     .rename_subtree(
                         &item.file.id,
-                        &old_rec.local_rel_path,
+                        &current_rel,
                         &item.rel_path,
                         Some(item.parent_id.clone()),
                     )
                     .await?;
+                let old_prefix = format!("{current_rel}/");
+                current_paths.insert(item.file.id.clone(), item.rel_path.clone());
+                for path in current_paths.values_mut() {
+                    if let Some(suffix) = path.strip_prefix(&old_prefix) {
+                        *path = format!("{}/{suffix}", item.rel_path);
+                    }
+                }
             } else {
                 let mut updated = old_rec.clone();
                 updated.local_rel_path = item.rel_path.clone();
                 updated.parent_id = Some(item.parent_id.clone());
                 self.db.upsert_file(updated).await?;
+                current_paths.insert(item.file.id.clone(), item.rel_path.clone());
             }
         }
 

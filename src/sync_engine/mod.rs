@@ -84,6 +84,46 @@ impl<B: DriveBackend> SyncEngine<B> {
             .is_ignored(Path::new(rel_path), is_dir)
     }
 
+    pub(super) fn is_fatal_sync_error(err: &SyncError) -> bool {
+        matches!(
+            err,
+            SyncError::Cancelled | SyncError::Drive(DriveError::Auth(_))
+        )
+    }
+
+    pub(super) async fn record_file_error(
+        &self,
+        existing: Option<&FileRecord>,
+        file_id: Option<&str>,
+        rel_path: &str,
+        parent_id: Option<&str>,
+        mime_type: Option<&str>,
+        err: &SyncError,
+    ) -> Result<(), SyncError> {
+        tracing::error!(path = %rel_path, error = %err, "per-file sync error; recording error status and continuing");
+        let record = if let Some(rec) = existing {
+            let mut updated = rec.clone();
+            updated.sync_status = SyncStatus::Error;
+            updated
+        } else {
+            let id = file_id
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("local-error:{rel_path}"));
+            FileRecord {
+                file_id: id,
+                local_rel_path: rel_path.to_string(),
+                parent_id: parent_id.map(str::to_string),
+                mime_type: mime_type.unwrap_or("application/octet-stream").to_string(),
+                is_dir: false,
+                md5_checksum: None,
+                local_mtime: None,
+                remote_mtime: None,
+                sync_status: SyncStatus::Error,
+            }
+        };
+        self.db.upsert_file(record).await
+    }
+
     async fn ensure_root_id(&self) -> Result<String, SyncError> {
         if let Some(id) = self.root_id.read().await.clone() {
             return Ok(id);

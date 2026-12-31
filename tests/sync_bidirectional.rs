@@ -413,3 +413,45 @@ async fn duplicate_remote_filenames_disambiguated_deterministically() {
     assert_eq!(first, b"first");
     assert_eq!(second, b"second");
 }
+
+#[tokio::test]
+async fn empty_file_delete_and_create_not_treated_as_rename() {
+    let (_dir, cfg, db, mock, engine) = setup_test_env(true, 1024 * 1024).await;
+
+    let old_path = cfg.sync_dir.join("old_empty.txt");
+    let new_path = cfg.sync_dir.join("new_empty.txt");
+    tokio::fs::write(&old_path, b"").await.unwrap();
+    engine.reconcile_all().await.unwrap();
+
+    let remote_old = mock
+        .find_by_name_and_parent("old_empty.txt", MOCK_ROOT_ID)
+        .await
+        .unwrap();
+    mock.clear_ops().await;
+
+    tokio::fs::remove_file(&old_path).await.unwrap();
+    tokio::fs::write(&new_path, b"").await.unwrap();
+    engine
+        .handle_local_paths(vec![old_path, new_path])
+        .await
+        .unwrap();
+
+    let ops = mock.recorded_ops().await;
+    assert!(
+        !ops.iter()
+            .any(|op| matches!(op, MockOp::MoveOrRename { .. })),
+        "empty delete+create must not be misclassified as rename: {ops:?}"
+    );
+    assert!(
+        ops.iter()
+            .any(|op| matches!(op, MockOp::UploadNew { name, .. } if name == "new_empty.txt")),
+        "expected UploadNew for new_empty.txt, got: {ops:?}"
+    );
+    assert!(
+        ops.iter()
+            .any(|op| matches!(op, MockOp::Trash { file_id } if file_id == &remote_old.id)),
+        "expected Trash for old_empty.txt, got: {ops:?}"
+    );
+    assert!(db.get_by_id(&remote_old.id).await.unwrap().is_none());
+    assert!(db.get_by_path("new_empty.txt").await.unwrap().is_some());
+}
