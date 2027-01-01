@@ -18,7 +18,7 @@ A lightweight, fault-tolerant, bidirectional Google Drive sync daemon for Linux 
 ### Prerequisites
 
 - **Prebuilt binary (Linux x86_64):** Download `gdrive-syncd-linux-x86_64.tar.gz` (and `.sha256`) from [GitHub Releases](https://github.com/Jacob-Dayan/gdrive-syncd/releases). Release binaries include compile-time OAuth2 credentials for zero-config setup.
-- **Building from source:** `rustc >= 1.91`, `cargo`, and a build-time C compiler (`gcc` or `clang` for bundled SQLite and `ring`). Source builds do **not** embed hardcoded OAuth2 credentials—provide your own `credentials.json` or compile with `GDRIVE_SYNCD_CLIENT_ID` / `GDRIVE_SYNCD_CLIENT_SECRET`.
+- **Building from source:** `rustc >= 1.91`, `cargo`, and a build-time C compiler (`gcc` or `clang` for bundled SQLite and `ring`). Source builds do **not** embed hardcoded OAuth2 credentials - provide your own `credentials.json` or compile with `GDRIVE_SYNCD_CLIENT_ID` / `GDRIVE_SYNCD_CLIENT_SECRET`.
 
 ### Helper Scripts (POSIX `sh`)
 
@@ -51,7 +51,7 @@ Ensure `~/.local/bin` is on your `PATH`.
 ## Quick Start
 
 - **Prebuilt GitHub Release binaries** include compile-time OAuth2 credentials so you can run `init` → `auth` → `daemon` immediately without creating a Google Cloud Console project (subject to Google's unverified-app prompt and 100-user cap).
-- **Source builds** do not embed hardcoded credentials—pass `--credentials <PATH>`, place your own Desktop App `credentials.json` at `~/.config/gdrive-syncd/credentials.json`, or set `GDRIVE_SYNCD_CLIENT_ID` and `GDRIVE_SYNCD_CLIENT_SECRET` during `cargo build --release`.
+- **Source builds** do not embed hardcoded credentials - pass `--credentials <PATH>`, place your own Desktop App `credentials.json` at `~/.config/gdrive-syncd/credentials.json`, or set `GDRIVE_SYNCD_CLIENT_ID` and `GDRIVE_SYNCD_CLIENT_SECRET` during `cargo build --release`.
 
 ```bash
 # 1. Create ~/.config/gdrive-syncd/config.toml, ~/GoogleDrive, and starter .gdriveignore
@@ -88,7 +88,7 @@ Default XDG locations:
 - **Sync directory:** `~/GoogleDrive`
 - **State DB & token cache:** `~/.local/share/gdrive-syncd/state.db` and `token_cache.json`
 
-For the full **New-User & Power-User Guide**—covering all 15 `config.toml` keys and tuning profiles, `remote_root_id` subfolder sync, multi-account `systemd` templates, headless SSH forwarding, `.gdriveignore` rules, Workspace `export` mode, `status --json` automation, and troubleshooting—read **[QUICK-START.md](QUICK-START.md)**.
+For the full **New-User & Power-User Guide** - covering all 15 `config.toml` keys and tuning profiles, `remote_root_id` subfolder sync, multi-account `systemd` templates, headless SSH forwarding, `.gdriveignore` rules, Workspace `export` mode, `status --json` automation, and troubleshooting - read **[QUICK-START.md](QUICK-START.md)**.
 
 ---
 

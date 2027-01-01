@@ -4,7 +4,7 @@
 
 ---
 
-## Part 1 — New Users (Up and Running in 3 Minutes)
+## Part 1 - New Users (Up and Running in 3 Minutes)
 
 ### 1. Install
 
@@ -46,10 +46,10 @@ gdrive-syncd init
 ```
 
 This creates:
-- `~/.config/gdrive-syncd/config.toml` — configuration file
-- `~/GoogleDrive/` — local sync directory (override with `--sync-dir <PATH>`)
-- `~/GoogleDrive/.gdriveignore` — starter ignore file (`*.tmp`)
-- `~/.local/share/gdrive-syncd/` — private (`0700`) data directory for `state.db` and `token_cache.json` (override with `--data-dir <PATH>`)
+- `~/.config/gdrive-syncd/config.toml` - configuration file
+- `~/GoogleDrive/` - local sync directory (override with `--sync-dir <PATH>`)
+- `~/GoogleDrive/.gdriveignore` - starter ignore file (`*.tmp`)
+- `~/.local/share/gdrive-syncd/` - private (`0700`) data directory for `state.db` and `token_cache.json` (override with `--data-dir <PATH>`)
 
 ### 3. Authenticate with Google Drive
 
@@ -62,7 +62,7 @@ gdrive-syncd auth
 
 1. Copy the printed `https://accounts.google.com/o/oauth2/auth?...` URL into your browser.
 2. Sign in and grant access to Google Drive.
-   > **Note — Unverified App Prompt:** When using a prebuilt release binary's OAuth client, Google may show a one-time *"Google hasn't verified this app"* screen because the Drive scope is sensitive (and unverified apps are capped at 100 users). Click **Advanced -> Go to gdrive-syncd** to proceed, or follow [Bring Your Own OAuth2 Client](#8-bring-your-own-oauth2-client).
+   > **Note - Unverified App Prompt:** When using a prebuilt release binary's OAuth client, Google may show a one-time *"Google hasn't verified this app"* screen because the Drive scope is sensitive (and unverified apps are capped at 100 users). Click **Advanced -> Go to gdrive-syncd** to proceed, or follow [Bring Your Own OAuth2 Client](#8-bring-your-own-oauth2-client).
 3. Your browser redirects back to `http://localhost:<port>` and `gdrive-syncd` prints your account name and email. Your OAuth2 token cache is saved at `~/.local/share/gdrive-syncd/token_cache.json` with `0600` permissions.
 
 ### 4. Start Syncing
@@ -96,7 +96,7 @@ systemctl --user status gdrive-syncd.service
 journalctl --user -u gdrive-syncd.service -f
 ```
 
-Optional — keep syncing even when you are logged out (for servers or background workstations):
+Optional - keep syncing even when you are logged out (for servers or background workstations):
 
 ```bash
 sudo loginctl enable-linger "$USER"
@@ -117,7 +117,7 @@ gdrive-syncd resync --full
 
 ---
 
-## Part 2 — Power Users
+## Part 2 - Power Users
 
 ### 1. Full CLI Reference
 
@@ -141,8 +141,8 @@ gdrive-syncd [GLOBAL OPTIONS] <COMMAND>
 | Command | Flags | Purpose |
 | --- | --- | --- |
 | `init` | `--sync-dir <PATH>`, `--data-dir <PATH>`, `--force` | Create config, directories (`0700`), and starter `.gdriveignore` |
-| `auth` | — | Run interactive loopback OAuth2 flow, cache tokens (`0600`), and verify via `about.get` |
-| `daemon` | — | Run initial reconciliation, start `inotify` watcher, and poll Drive `changes.list` |
+| `auth` | - | Run interactive loopback OAuth2 flow, cache tokens (`0600`), and verify via `about.get` |
+| `daemon` | - | Run initial reconciliation, start `inotify` watcher, and poll Drive `changes.list` |
 | `status` | `--json` | Print sync statistics and any `conflict_paths` / `error_paths` |
 | `resync` | `--full` | Run one-shot reconciliation (`--full` clears `start_page_token` first) |
 
@@ -425,7 +425,7 @@ If none of these sources provide credentials, `gdrive-syncd auth` fails with an 
 1. In the [Google Cloud Console](https://console.cloud.google.com/), create a project and enable the **Google Drive API**.
 2. Configure **Google Auth Platform -> Branding / OAuth consent screen** (External) and add scope:
    `https://www.googleapis.com/auth/drive`
-3. **Critical — Switch Publishing Status to `In Production`:**
+3. **Critical - Switch Publishing Status to `In Production`:**
    > Apps left in **Testing** issue refresh tokens that **expire every 7 days**. Go to **Audience** (or **OAuth consent screen -> Publishing status**) and click **Publish App** so your personal refresh token stays long-lived.
 4. Create **Credentials -> OAuth client ID -> Desktop app**, download the JSON, and lock down permissions:
    ```bash
